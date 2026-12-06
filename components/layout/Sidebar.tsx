@@ -4,41 +4,45 @@ import { Page } from '../../types';
 import { DashboardIcon, ThuChiIcon, CongNoIcon, DoiTacIcon, BaoCaoIcon, AdminIcon, MenuIcon, ChevronLeftIcon, ChevronDownIcon, PlusIcon } from '../icons/Icons';
 import { useBranch } from '../../contexts/BranchContext';
 import { supabase } from '../../src/supabaseClient';
+import { isHkdSite } from '../../src/utils/tenant';
 
 interface SidebarProps {
   onCollapsedChange?: (isCollapsed: boolean) => void;
 }
 
 const Sidebar: React.FC<SidebarProps> = ({ onCollapsedChange }) => {
-  const { currentUser } = useBranch();
+  const { currentUser, can } = useBranch();
 
-  const allowedAdminRoles = ['Admin', 'admin', 'Quản trị viên', 'Quản lý Chi nhánh', 'Kế toán HO', 'Kế toán', 'Ban Lãnh đạo'];
-  const canViewAdmin = currentUser?.role ? allowedAdminRoles.includes(currentUser.role) : false;
+  const isAdmin =
+    currentUser?.is_admin === true ||
+    currentUser?.role?.toLowerCase() === 'admin' ||
+    currentUser?.role === 'Admin' ||
+    currentUser?.role === 'Quản trị viên';
 
   const handleLogout = async () => {
-    const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
-    if (isHkd) {
+    if (isHkdSite()) {
       localStorage.removeItem('hkd_user');
     } else {
       await supabase.auth.signOut();
     }
-    window.location.href = '/#/login';
+    window.location.href = '/login';
   };
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const location = useLocation();
 
   const baseMenuItems = [
-    { name: Page.Dashboard, path: '/dashboard', icon: <DashboardIcon /> },
-    { name: Page.ThuChi, path: '/thu-chi', icon: <ThuChiIcon /> },
-    { name: Page.TaoPhieu, path: '/tao-phieu', icon: <PlusIcon /> },
-    { name: Page.CongNo, path: '/cong-no', icon: <CongNoIcon /> },
-    { name: Page.CanhBaoNo, path: '/canh-bao-no', icon: <BaoCaoIcon /> },
-    { name: Page.DoiTac, path: '/doi-tac', icon: <DoiTacIcon /> },
-    { name: 'Báo cáo công nợ', path: '/bao-cao-cong-no', icon: <BaoCaoIcon /> },
+    { name: Page.Dashboard, path: '/dashboard', icon: <DashboardIcon />, visible: true },
+    { name: Page.ThuChi, path: '/thu-chi', icon: <ThuChiIcon />, visible: can('financial_transactions', 'view') },
+    { name: Page.TaoPhieu, path: '/tao-phieu', icon: <PlusIcon />, visible: true },
+    { name: Page.CongNo, path: '/cong-no', icon: <CongNoIcon />, visible: can('debt', 'view') },
+    { name: Page.CanhBaoNo, path: '/canh-bao-no', icon: <BaoCaoIcon />, visible: can('debt', 'view') },
+    { name: Page.DoiTac, path: '/doi-tac', icon: <DoiTacIcon />, visible: can('partners', 'view') },
+    { name: 'Báo cáo công nợ', path: '/bao-cao-cong-no', icon: <BaoCaoIcon />, visible: can('debt', 'view') || can('reports', 'view') },
     {
       name: Page.BaoCao,
       icon: <BaoCaoIcon />,
+      visible: can('reports', 'view') || can('inventory', 'view') || can('sales_orders', 'view') || can('purchase_orders', 'view'),
       subItems: [
         { name: 'Tổng quan', path: '/bao-cao' },
         { name: Page.XuatNhap, path: '/bao-cao/xuat-nhap' },
@@ -54,19 +58,23 @@ const Sidebar: React.FC<SidebarProps> = ({ onCollapsedChange }) => {
         { name: 'Hủy hàng', path: '/bao-cao/huy-hang' },
       ]
     },
-  ];
+  ].filter(item => item.visible);
 
-  const menuItems = canViewAdmin
+  const menuItems = isAdmin
     ? [...baseMenuItems, {
         name: Page.QuanTri,
         icon: <AdminIcon />,
+        visible: true,
         subItems: [
           { name: 'Tổng quan', path: '/admin' },
           { name: 'Tài khoản', path: '/admin/tai-khoan' },
           { name: 'Hạng mục', path: '/admin/hang-muc' },
           { name: 'Danh mục sản phẩm', path: '/admin/danh-muc-san-pham' },
           { name: 'Đối tượng', path: '/admin/doi-tuong' },
-          { name: 'Quản lý thành viên', path: '/admin/thanh-vien' }
+          { name: 'Quản lý thành viên', path: '/admin/thanh-vien' },
+          { name: 'Vai trò & Phân quyền', path: '/admin/roles' },
+          { name: 'Quản lý chi nhánh', path: '/admin/chi-nhanh' },
+          { name: 'Lịch sử thao tác', path: '/admin/history' }
         ]
       }]
     : baseMenuItems;
@@ -89,7 +97,7 @@ const Sidebar: React.FC<SidebarProps> = ({ onCollapsedChange }) => {
     setOpenMenu(openMenu === name ? null : name);
   };
 
-  const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
+  const isHkd = isHkdSite();
 
   return (
     <aside className={`hidden md:flex flex-col bg-white shadow-md transition-all duration-300 fixed top-0 left-0 h-full z-30 ${isCollapsed ? 'w-20' : 'w-64'}`}>

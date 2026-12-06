@@ -1,3 +1,5 @@
+import { isHkdSite } from './tenant';
+
 export interface CompanyInfo {
     name: string;
     shortName: string;
@@ -19,12 +21,7 @@ export interface CompanyInfo {
 }
 
 export const getCompanyInfo = (overrideIsHkd?: boolean): CompanyInfo => {
-    const isHkd = typeof overrideIsHkd === 'boolean' 
-        ? overrideIsHkd 
-        : (typeof window !== 'undefined' && (
-            window.location.hostname === 'hkd.vgvina.com' ||
-            window.location.hostname.includes('hkd')
-        ));
+    const isHkd = typeof overrideIsHkd === 'boolean' ? overrideIsHkd : isHkdSite();
     
     if (isHkd) {
         return {

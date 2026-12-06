@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { supabase } from '../src/supabaseClient';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { isHkdSite } from '../src/utils/tenant';
 
 // Success Modal Component
 interface SuccessModalProps {
@@ -51,7 +52,7 @@ const SuccessModal: React.FC<SuccessModalProps> = ({ isOpen, onClose }) => {
 };
 
 export default function Register() {
-    const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
+    const isHkd = isHkdSite();
     const [username, setUsername] = useState('');
     const [fullName, setFullName] = useState('');
     const [email, setEmail] = useState('');
@@ -299,9 +300,9 @@ export default function Register() {
 
                     <p className="text-center mt-6 text-gray-600">
                         Đã có tài khoản?{' '}
-                        <a href="/#/login" className="text-blue-600 hover:underline font-semibold">
+                        <Link to="/login" className="text-blue-600 hover:underline font-semibold">
                             Đăng nhập ngay
-                        </a>
+                        </Link>
                     </p>
                 </div>
             </div>

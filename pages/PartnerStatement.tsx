@@ -13,6 +13,7 @@ import SearchableSelect from '../components/ui/SearchableSelect';
 import SummaryCard from '../components/ui/SummaryCard';
 import { useNotification } from '../contexts/NotificationContext';
 import { accountService } from '../src/services/accountService';
+import { isHkdSite } from '../src/utils/tenant';
 import { orderService } from '../src/services/orderService';
 import { transactionService } from '../src/services/transactionService';
 import { debtService } from '../src/services/debtService';
@@ -118,9 +119,8 @@ const PartnerStatement: React.FC = () => {
             // Load accounts
             accountService.getAccounts()
                 .then(data => {
-                    const isHkdSite = typeof window !== 'undefined' && (window.location.hostname === 'hkd.vgvina.com' || window.location.hostname.includes('hkd'));
                     const filteredAccounts = data.filter(acc => acc.name !== 'TK KN' && acc.name !== 'TK Nợ NCC');
-                    const cashAccounts = (filteredAccounts.length > 0 || !isHkdSite) ? filteredAccounts : data;
+                    const cashAccounts = (filteredAccounts.length > 0 || !isHkdSite()) ? filteredAccounts : data;
                     setAccounts(cashAccounts);
                     if (cashAccounts.length > 0) setSelectedAccountId(cashAccounts[0].id);
                 })

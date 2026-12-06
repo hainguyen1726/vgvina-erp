@@ -4,6 +4,7 @@ import { Page } from '../../types';
 import { BellIcon, ChevronDownIcon, MapPinIcon } from '../icons/Icons';
 import { useBranch } from '../../contexts/BranchContext';
 import { supabase } from '../../src/supabaseClient';
+import { isHkdSite } from '../../src/utils/tenant';
 
 interface HeaderProps {
   isSidebarCollapsed?: boolean;
@@ -40,8 +41,11 @@ const Header: React.FC<HeaderProps> = ({ isSidebarCollapsed = false }) => {
   const [show, setShow] = useState(true);
   const [lastScrollY, setLastScrollY] = useState(0);
 
-  const allowedAdminRoles = ['Admin', 'admin', 'Quản trị viên', 'Quản lý Chi nhánh', 'Kế toán HO', 'Kế toán', 'Ban Lãnh đạo'];
-  const canViewAdmin = currentUser?.role ? allowedAdminRoles.includes(currentUser.role) : false;
+  const canViewAdmin =
+    currentUser?.is_admin === true ||
+    currentUser?.role?.toLowerCase() === 'admin' ||
+    currentUser?.role === 'Admin' ||
+    currentUser?.role === 'Quản trị viên';
 
   // Show Quản trị menu for admin users
   if (canViewAdmin) {
@@ -92,7 +96,7 @@ const Header: React.FC<HeaderProps> = ({ isSidebarCollapsed = false }) => {
     document.documentElement.style.setProperty('--header-height', show ? '4rem' : '0rem');
   }, [show]);
 
-  const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
+  const isHkd = isHkdSite();
 
   const handleLogout = async () => {
     console.log('User logging out...');
@@ -103,7 +107,7 @@ const Header: React.FC<HeaderProps> = ({ isSidebarCollapsed = false }) => {
     }
     setIsUserDropdownOpen(false);
     // Redirect to login page
-    window.location.href = '/#/login';
+    window.location.href = '/login';
   };
 
   return (
@@ -136,7 +140,7 @@ const Header: React.FC<HeaderProps> = ({ isSidebarCollapsed = false }) => {
         </div>
 
         {/* Right part: Actions and User Info */}
-        <div className="flex items-center flex-shrink-0 space-x-2 sm:space-x-4">
+        <div className="flex items-center flex-shrink-0 space-x-2 sm:space-x-4 ml-auto">
           <div className="relative" ref={branchDropdownRef}>
             {availableBranches.length > 1 ? (
               <button
@@ -174,10 +178,13 @@ const Header: React.FC<HeaderProps> = ({ isSidebarCollapsed = false }) => {
             )}
           </div>
 
-          <button className="relative hidden md:block p-2 text-white/80 rounded-full hover:bg-white/10 hover:text-white focus:outline-none">
-            <span className="absolute top-1 right-1 h-2 w-2 bg-red-500 rounded-full"></span>
+          <Link
+            to="/canh-bao-no"
+            title="Cảnh báo công nợ"
+            className="relative hidden md:block p-2 text-white/80 rounded-full hover:bg-white/10 hover:text-white focus:outline-none"
+          >
             <BellIcon />
-          </button>
+          </Link>
 
           <div className="relative md:hidden" ref={userDropdownRef}>
             <button onClick={() => setIsUserDropdownOpen(!isUserDropdownOpen)} className="flex items-center focus:outline-none rounded-full p-0.5 hover:bg-white/10">

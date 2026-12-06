@@ -55,8 +55,12 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: Debt
 
   const handleExport = () => {
     if (!item) return;
-    console.log("Exporting debt to Excel:", JSON.stringify(item, null, 2));
-    showNotification(`Đã xuất dữ liệu công nợ của ${item.partner_name} ra console.`, 'info');
+    try {
+      excelUtils.exportDebtsStyled([item], `CongNo_${item.partner_name || 'ChiTiet'}`, item.facility_name || 'Tất cả');
+      showNotification(`Đã xuất file Excel công nợ của ${item.partner_name}.`, 'success');
+    } catch (err: any) {
+      showNotification(`Không thể xuất file Excel: ${err.message}`, 'error');
+    }
   };
 
   const [isPrinting, setIsPrinting] = useState(false);

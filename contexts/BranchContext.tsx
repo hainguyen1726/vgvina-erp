@@ -3,6 +3,7 @@ import { facilityService, Facility } from '../src/services/facilityService';
 import { supabase } from '../src/supabaseClient';
 import { userService } from '../src/services/userService';
 import { User } from '../types';
+import { isHkdSite } from '../src/utils/tenant';
 
 interface CurrentUser {
   id: number;
@@ -53,7 +54,7 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       setFacilities(facilitiesData);
 
       console.log('[BranchContext] Getting auth user...');
-      const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
+      const isHkd = isHkdSite();
       
       // Build base query for vgvina_users
       const baseQuery = supabase

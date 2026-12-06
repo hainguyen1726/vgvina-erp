@@ -28,7 +28,16 @@ jobs:
             npm install
           fi
 
+      - name: TypeScript Check
+        run: npm run typecheck
+
+      - name: Run Unit Tests
+        run: npm test
+
       - name: Build Project
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run build
 
       - name: Compress Build Output
@@ -39,14 +48,12 @@ jobs:
         with:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
 
-      - name: Upload Build Package and Deploy Script
+      - name: Upload Build Package and Deploy Scripts
         run: |
-          # Upload build package
           scp -o StrictHostKeyChecking=no dist.tar.gz root@${{ secrets.SSH_HOST }}:/tmp/dist.tar.gz
-          
-          # Upload deploy script
-          scp -o StrictHostKeyChecking=no scratch/deploy_vps.sh root@${{ secrets.SSH_HOST }}:/tmp/deploy_vps.sh
+          scp -o StrictHostKeyChecking=no scripts/deploy_vps.sh root@${{ secrets.SSH_HOST }}:/tmp/deploy_vps.sh
+          scp -o StrictHostKeyChecking=no scripts/rollback_vps.sh root@${{ secrets.SSH_HOST }}:/tmp/rollback_vps.sh
 
       - name: Execute Safe Deployment on VPS
         run: |
-          ssh -o StrictHostKeyChecking=no root@${{ secrets.SSH_HOST }} "bash /tmp/deploy_vps.sh"
+          ssh -o StrictHostKeyChecking=no root@${{ secrets.SSH_HOST }} "sed -i 's/\r$//' /tmp/deploy_vps.sh /tmp/rollback_vps.sh && bash /tmp/deploy_vps.sh"

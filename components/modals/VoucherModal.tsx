@@ -16,6 +16,7 @@ import SearchableMultiSelect from '../ui/SearchableMultiSelect';
 import PrintVoucherTemplate from '../print/PrintVoucherTemplate';
 import { useNotification } from '../../contexts/NotificationContext';
 import ConfirmationModal from './ConfirmationModal';
+import { buildDebtNoticePreview } from '../../src/utils/debtNoticeCalculator';
 
 const HistoryIcon = ({ className }: { className?: string }) => (
     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className={className || "w-4 h-4"}>
@@ -723,8 +724,9 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
     const executeConfirm = async (shouldPrint = false, status: OrderStatus | string = OrderStatus.COMPLETED) => {
         if (isSavingRef.current) return;
         const module = voucherType === 'delivery-note' ? 'sales_orders' : (voucherType === 'purchase-order' ? 'purchase_orders' : 'inventory');
-        if (!can(module, 'create')) {
-            showNotification("Bạn không có quyền tạo loại phiếu này.", "error");
+        const requiredAction = initialData?.id ? 'edit' : 'create';
+        if (!can(module, requiredAction)) {
+            showNotification(requiredAction === 'edit' ? "Bạn không có quyền sửa loại phiếu này." : "Bạn không có quyền tạo loại phiếu này.", "error");
             return;
         }
         try {
@@ -1436,23 +1438,21 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                 return;
             }
 
-            const fromDateObj = new Date(dateRangeForNotice.from);
-            fromDateObj.setHours(0, 0, 0, 0);
-            const toDateObj = new Date(dateRangeForNotice.to);
-            toDateObj.setHours(23, 59, 59, 999);
-
-            let allOrders = partnerTypeForNotice === PartnerType.CUSTOMER
-                ? salesOrders.filter(o => o.customer_name === partner.name)
-                : purchaseOrders.filter(o => (o as any).supplier_name === partner.name);
-
+            const allOrders = partnerTypeForNotice === PartnerType.CUSTOMER ? salesOrders : purchaseOrders;
             const allPaymentsRaw = await transactionService.getTransactions('All', undefined, undefined, undefined, selectedPartnerIdForNotice);
-            const allPayments = allPaymentsRaw.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
 
-            // Fetch Return Vouchers related to partner's orders
-            const partnerOrderIds = allOrders.map(o => o.id);
-            let partnerReturns: any[] = [];
+            // Fetch all approved/completed Return Vouchers related to this partner's orders
+            const partnerOrderIds = allOrders
+                .filter(o => {
+                    const orderPartnerId = partnerTypeForNotice === PartnerType.CUSTOMER ? (o as any).customer_id : (o as any).supplier_id;
+                    if (orderPartnerId) return orderPartnerId === partner.id;
+                    return (partnerTypeForNotice === PartnerType.CUSTOMER ? (o as any).customer_name : (o as any).supplier_name) === partner.name;
+                })
+                .map(o => o.id);
+
+            let returnVouchers: any[] = [];
             if (partnerOrderIds.length > 0) {
-                const { data: returnVouchers, error: returnError } = await supabase
+                const { data: rvData, error: returnError } = await supabase
                     .from('vgvina_return_vouchers')
                     .select(`
                         id, code, return_date, return_fee, discount, status, notes, handling_method, related_order_id,
@@ -1464,149 +1464,27 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                             product:product_id ( id, name, sku, unit )
                         )
                     `)
-                    .in('status', ['COMPLETED', 'APPROVED']);
+                    .in('status', ['COMPLETED', 'APPROVED'])
+                    .in('related_order_id', partnerOrderIds);
 
                 if (returnError) {
                     console.error("Lỗi khi tải phiếu trả hàng:", returnError);
                 } else {
-                    partnerReturns = (returnVouchers || []).filter(r => partnerOrderIds.includes(r.related_order_id));
+                    returnVouchers = rvData || [];
                 }
             }
 
-            const getReturnNetTotal = (r: any) => {
-                const itemsTotal = (r.items || []).reduce((sum: number, item: any) => 
-                    sum + Math.round(Number(item.quantity || 0) * Number(item.price || 0)), 0);
-                return itemsTotal - Number(r.return_fee || 0) - Number(r.discount || 0);
-            };
-
-            // Calculate return before period
-            const returnsBefore = partnerReturns.filter(r => new Date(r.return_date) < fromDateObj);
-            const returnedBefore = returnsBefore.reduce((sum, r) => sum + getReturnNetTotal(r), 0);
-
-            // Calculate initial balance
-            let openingRemaining = 0;
-            const ordersBefore = allOrders.filter(o => new Date(o.order_date) < fromDateObj);
-            const paymentsBefore = allPayments.filter(t => new Date(t.transaction_date) < fromDateObj);
-
-            const orderedBefore = ordersBefore.reduce((sum, o) => sum + o.total_amount, 0);
-            let paidBefore = 0;
-            if (partnerTypeForNotice === PartnerType.CUSTOMER) {
-                paidBefore = paymentsBefore.filter(t => t.type === TransactionType.INCOME).reduce((sum, t) => sum + Number(t.amount), 0);
-            } else {
-                paidBefore = paymentsBefore.filter(t => t.type === TransactionType.EXPENSE).reduce((sum, t) => sum + Number(t.amount), 0);
-            }
-            openingRemaining = orderedBefore - paidBefore - returnedBefore;
-
-            // In-period rows
-            const inPeriodOrders = allOrders.filter(o => {
-                const d = new Date(o.order_date); return d >= fromDateObj && d <= toDateObj;
-            });
-            const validPaymentsInPeriod = allPayments.filter(t => {
-                const d = new Date(t.transaction_date); return d >= fromDateObj && d <= toDateObj;
-            }).filter(t => partnerTypeForNotice === PartnerType.CUSTOMER ? t.type === TransactionType.INCOME : t.type === TransactionType.EXPENSE);
-            const returnsInPeriod = partnerReturns.filter(r => {
-                const d = new Date(r.return_date); return d >= fromDateObj && d <= toDateObj;
-            });
-
-            let totalIn = 0;
-            let totalOut = 0;
-            const rowEvents: { type: string, date: number, data: any }[] = [];
-
-            inPeriodOrders.forEach(o => {
-                const d = new Date(o.order_date);
-                rowEvents.push({ type: 'order', date: d.getTime(), data: o });
-            });
-            validPaymentsInPeriod.forEach(t => {
-                const d = new Date(t.transaction_date);
-                rowEvents.push({ type: 'payment', date: d.getTime(), data: t });
-            });
-            returnsInPeriod.forEach(r => {
-                const d = new Date(r.return_date);
-                rowEvents.push({ type: 'return', date: d.getTime(), data: r });
-            });
-            rowEvents.sort((a, b) => a.date - b.date);
-
-            const generatedRows: DebtRow[] = [];
-            rowEvents.forEach(ev => {
-                if (ev.type === 'order') {
-                    const o = ev.data;
-                    const dateStr = new Date(o.order_date).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' });
-                    totalIn += o.total_amount;
-                    generatedRows.push({
-                        id: o.id, isHeader: true, date: dateStr, code: o.code, 
-                        description: partnerTypeForNotice === PartnerType.CUSTOMER ? 'Bán hàng' : 'Nhập hàng',
-                        unit: '', quantity: '', price: '', amount: '',
-                        debit: partnerTypeForNotice === PartnerType.CUSTOMER ? o.total_amount : '',
-                        credit: partnerTypeForNotice === PartnerType.SUPPLIER ? o.total_amount : ''
-                    });
-                    if (o.items && o.items.length > 0) {
-                        o.items.forEach((item: OrderItem) => {
-                            const isShip = item.product?.name?.toLowerCase().includes('vận chuyển');
-                            generatedRows.push({
-                                id: item.id + '_it', isHeader: false, date: '', code: item.product?.sku || '', description: item.product?.name || (item as any).product_name || '',
-                                unit: item.product?.unit || (isShip ? 'lần' : ''), quantity: item.quantity, price: item.price, amount: Math.round(item.quantity * item.price),
-                                debit: '', credit: ''
-                            });
-                        });
-                    }
-                } else if (ev.type === 'payment') {
-                    const t = ev.data;
-                    const dateStr = new Date(t.transaction_date).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' });
-                    totalOut += Number(t.amount);
-                    generatedRows.push({
-                        id: t.id, isHeader: true, date: dateStr, code: t.code, description: 'Thanh toán',
-                        unit: '', quantity: '', price: '', amount: '',
-                        debit: partnerTypeForNotice === PartnerType.SUPPLIER ? Number(t.amount) : '',
-                        credit: partnerTypeForNotice === PartnerType.CUSTOMER ? Number(t.amount) : ''
-                    });
-                    if (t.description) {
-                        generatedRows.push({
-                            id: t.id + '_desc', isHeader: false, date: '', code: '', description: t.description,
-                            unit: '', quantity: '', price: '', amount: '', debit: '', credit: ''
-                        });
-                    }
-                } else if (ev.type === 'return') {
-                    const r = ev.data;
-                    const dateStr = new Date(r.return_date).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' });
-                    const netTotal = getReturnNetTotal(r);
-                    totalOut += netTotal;
-
-                    generatedRows.push({
-                        id: r.id, isHeader: true, date: dateStr, code: r.code,
-                        description: partnerTypeForNotice === PartnerType.CUSTOMER ? 'Khách trả hàng' : 'Trả hàng cho NCC',
-                        unit: '', quantity: '', price: '', amount: '',
-                        debit: partnerTypeForNotice === PartnerType.SUPPLIER ? netTotal : '',
-                        credit: partnerTypeForNotice === PartnerType.CUSTOMER ? netTotal : ''
-                    });
-
-                    if (r.items && r.items.length > 0) {
-                        r.items.forEach((item: any) => {
-                            generatedRows.push({
-                                id: item.id + '_ret_it', isHeader: false, date: '', code: item.product?.sku || '', description: item.product?.name || item.product_name || '',
-                                unit: item.product?.unit || '', quantity: item.quantity, price: item.price, amount: Math.round(item.quantity * item.price),
-                                debit: '', credit: ''
-                            });
-                        });
-                    }
-
-                    if (Number(r.return_fee) > 0 || Number(r.discount) > 0) {
-                        const feeDesc = [];
-                        if (Number(r.return_fee) > 0) feeDesc.push(`Phí trả hàng: ${Number(r.return_fee).toLocaleString('vi-VN')}đ`);
-                        if (Number(r.discount) > 0) feeDesc.push(`Giảm giá: ${Number(r.discount).toLocaleString('vi-VN')}đ`);
-                        generatedRows.push({
-                            id: r.id + '_fee_desc', isHeader: false, date: '', code: '', description: `(${feeDesc.join(', ')})`,
-                            unit: '', quantity: '', price: '', amount: '', debit: '', credit: ''
-                        });
-                    }
-                }
-            });
-
-            setPreviewData({
-                partner, partnerType: partnerTypeForNotice, dateRange: dateRangeForNotice,
-                rows: generatedRows,
-                summary: { openingRemaining, totalIn, totalOut, closingRemaining: openingRemaining + totalIn - totalOut },
+            const preview = buildDebtNoticePreview({
+                partner,
+                partnerType: partnerTypeForNotice,
+                dateRange: dateRangeForNotice,
+                orders: allOrders,
+                transactions: allPaymentsRaw,
+                returnVouchers,
                 bankInfo: { bankName, accountNumber, accountHolder }
             });
+
+            setPreviewData(preview);
         };
 
         const handleDebtNoticeExport = () => {

@@ -1,8 +1,47 @@
 import { supabase } from '../supabaseClient';
 import { partnerService } from './partnerService';
 import { AdminAccount } from '../../types';
+import { fetchAllRows } from '../utils/supabasePagination';
 
 export const accountService = {
+    async adjustAccountBalance(accountId: string, delta: number): Promise<void> {
+        if (!accountId || !delta) return;
+
+        const { error: rpcError } = await supabase.rpc('adjust_account_balance', {
+            p_account_id: accountId,
+            p_delta: delta
+        });
+
+        if (!rpcError) return;
+
+        const isMissingRpc =
+            rpcError.code === 'PGRST202' ||
+            rpcError.code === '42883' ||
+            rpcError.message?.includes('Could not find the function') ||
+            rpcError.message?.includes('does not exist');
+
+        if (!isMissingRpc) {
+            throw rpcError;
+        }
+
+        // Safe fallback before DB migration is applied
+        const { data: account, error: fetchError } = await supabase
+            .from('vgvina_accounts')
+            .select('balance')
+            .eq('id', accountId)
+            .single();
+
+        if (fetchError || !account) return;
+
+        const currentBalance = Number(account.balance) || 0;
+        const { error: updateError } = await supabase
+            .from('vgvina_accounts')
+            .update({ balance: currentBalance + delta })
+            .eq('id', accountId);
+
+        if (updateError) throw updateError;
+    },
+
     async getAccounts(): Promise<AdminAccount[]> {
         const { data: accountsData, error } = await supabase
             .from('vgvina_accounts')
@@ -13,10 +52,14 @@ export const accountService = {
             throw error;
         }
 
-        // Fetch transaction totals to ensure outside card balance ALWAYS matches inside detail ledger
-        const { data: txns } = await supabase
-            .from('vgvina_financial_transactions')
-            .select('account_id, amount, type');
+        // Fetch all transaction totals via pagination to avoid PostgREST 1,000-row truncation
+        const txns = await fetchAllRows<any>((from, to) =>
+            supabase
+                .from('vgvina_financial_transactions')
+                .select('account_id, amount, type')
+                .order('id', { ascending: true })
+                .range(from, to)
+        );
 
         const totalsByAccount: Record<string, { totalIn: number; totalOut: number }> = {};
         (txns || []).forEach((t: any) => {
@@ -138,6 +181,17 @@ export const accountService = {
     },
 
     async deleteAccount(id: string) {
+        const { data: existingTxns, error: checkError } = await supabase
+            .from('vgvina_financial_transactions')
+            .select('id')
+            .eq('account_id', id)
+            .limit(1);
+
+        if (checkError) throw checkError;
+        if (existingTxns && existingTxns.length > 0) {
+            throw new Error('Không thể xóa tài khoản này vì đã có giao dịch thu/chi phát sinh.');
+        }
+
         const { error } = await supabase
             .from('vgvina_accounts')
             .delete()
@@ -186,12 +240,14 @@ export const accountService = {
             return bal;
         }
 
-        const { data: txns, error: txnError } = await supabase
-            .from('vgvina_financial_transactions')
-            .select('amount, type')
-            .eq('account_id', accountId);
-
-        if (txnError) throw txnError;
+        const txns = await fetchAllRows<any>((from, to) =>
+            supabase
+                .from('vgvina_financial_transactions')
+                .select('amount, type')
+                .eq('account_id', accountId)
+                .order('id', { ascending: true })
+                .range(from, to)
+        );
 
         const totalIn = (txns || []).reduce((sum: any, t: any) => t.type === 'INCOME' ? sum + Number(t.amount) : sum, 0);
         const totalOut = (txns || []).reduce((sum: any, t: any) => t.type === 'EXPENSE' ? sum + Number(t.amount) : sum, 0);

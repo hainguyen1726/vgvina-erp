@@ -1,6 +1,10 @@
 import { supabase } from '../supabaseClient';
 import { SalesOrder, PurchaseOrder, OrderItem, OrderStatus, TransactionType } from '../../types';
 import { debtService } from './debtService';
+import { accountService } from './accountService';
+
+const isEffectiveOrderStatus = (status?: string | null): boolean =>
+    status === 'COMPLETED' || status === 'DELIVERED';
 
 // Types for creating orders (omitting auto-generated fields)
 export interface CreateOrderPayload {
@@ -137,8 +141,8 @@ export const orderService = {
             }
         }
 
-        // 4. Handle Financial & Debt Transactions if not PENDING
-        if (payload.status !== 'PENDING') {
+        // 4. Handle Financial & Debt Transactions only for effective statuses (COMPLETED/DELIVERED)
+        if (isEffectiveOrderStatus(payload.status)) {
             await this.handleTransactions(orderId, 'SALES', payload);
         }
 
@@ -199,8 +203,8 @@ export const orderService = {
             }
         }
 
-        // 4. Handle Financial & Debt Transactions if not PENDING
-        if (payload.status !== 'PENDING') {
+        // 4. Handle Financial & Debt Transactions only for effective statuses (COMPLETED/DELIVERED)
+        if (isEffectiveOrderStatus(payload.status)) {
             await this.handleTransactions(orderId, 'PURCHASE', payload);
         }
 
@@ -249,26 +253,12 @@ export const orderService = {
                 }
             }
 
-            // --- Update Account Balance ---
+            // --- Update Account Balance atomically ---
             if (payload.accountId) {
-                const { data: account } = await supabase
-                    .from('vgvina_accounts')
-                    .select('balance')
-                    .eq('id', payload.accountId)
-                    .single();
-
-                if (account) {
-                    const currentBalance = Number(account.balance) || 0;
-                    const transactionAmount = Number(payload.amountPaid) || 0;
-                    // Sales: INCOME (+), Purchase: EXPENSE (-)
-                    const newBalance = isSales
-                        ? currentBalance + transactionAmount
-                        : currentBalance - transactionAmount;
-
-                    await supabase
-                        .from('vgvina_accounts')
-                        .update({ balance: newBalance })
-                        .eq('id', payload.accountId);
+                const transactionAmount = Number(payload.amountPaid) || 0;
+                if (transactionAmount !== 0) {
+                    const delta = isSales ? transactionAmount : -transactionAmount;
+                    await accountService.adjustAccountBalance(payload.accountId, delta);
                 }
             }
             // --- End Update Account Balance ---
@@ -311,15 +301,27 @@ export const orderService = {
         try {
             let query = supabase
                 .from('vgvina_sales_orders')
-                .select(`
-                    *,
-                    partner:customer_id ( name ),
-                    items:vgvina_sales_order_items (*, product:product_id ( id, name, sku, unit )),
-                    facility:facility_id ( name ),
-                    assignees:vgvina_sales_order_assignees (
-                        employee:employee_id ( id, full_name )
-                    )
-                `)
+                .select(
+                    employeeId
+                        ? `
+                            *,
+                            partner:customer_id ( name ),
+                            items:vgvina_sales_order_items (*, product:product_id ( id, name, sku, unit )),
+                            facility:facility_id ( name ),
+                            assignees:vgvina_sales_order_assignees!inner (
+                                employee:employee_id ( id, full_name )
+                            )
+                        `
+                        : `
+                            *,
+                            partner:customer_id ( name ),
+                            items:vgvina_sales_order_items (*, product:product_id ( id, name, sku, unit )),
+                            facility:facility_id ( name ),
+                            assignees:vgvina_sales_order_assignees (
+                                employee:employee_id ( id, full_name )
+                            )
+                        `
+                )
                 .order('order_date', { ascending: false });
 
             if (facilityId) query = query.eq('facility_id', facilityId);
@@ -425,15 +427,27 @@ export const orderService = {
         try {
             let query = supabase
                 .from('vgvina_purchase_orders')
-                .select(`
-                    *,
-                    partner:supplier_id ( name ),
-                    items:vgvina_purchase_order_items (*, product:product_id ( id, name, sku, unit )),
-                    facility:facility_id ( name ),
-                    assignees:vgvina_purchase_order_assignees (
-                        employee:employee_id ( id, full_name )
-                    )
-                `)
+                .select(
+                    employeeId
+                        ? `
+                            *,
+                            partner:supplier_id ( name ),
+                            items:vgvina_purchase_order_items (*, product:product_id ( id, name, sku, unit )),
+                            facility:facility_id ( name ),
+                            assignees:vgvina_purchase_order_assignees!inner (
+                                employee:employee_id ( id, full_name )
+                            )
+                        `
+                        : `
+                            *,
+                            partner:supplier_id ( name ),
+                            items:vgvina_purchase_order_items (*, product:product_id ( id, name, sku, unit )),
+                            facility:facility_id ( name ),
+                            assignees:vgvina_purchase_order_assignees (
+                                employee:employee_id ( id, full_name )
+                            )
+                        `
+                )
                 .order('order_date', { ascending: false });
 
             if (facilityId) query = query.eq('facility_id', facilityId);
@@ -534,7 +548,11 @@ export const orderService = {
             .from('vgvina_internal_transfer_items')
             .insert(transferItems);
 
-        if (itemsError) throw itemsError;
+        if (itemsError) {
+            await supabase.from('vgvina_internal_transfer_assignees').delete().eq('transfer_id', transferId);
+            await supabase.from('vgvina_internal_transfers').delete().eq('id', transferId);
+            throw itemsError;
+        }
 
         return transferData;
     },
@@ -709,82 +727,67 @@ export const orderService = {
 
         if (itemsError) throw itemsError;
 
-        // 4. If refund needed, create financial transaction
-        // Only if it's not PENDING
-        if (payload.status !== 'PENDING' && payload.refundAccountId && payload.items.length > 0) {
-            const totalRefund = payload.items.reduce((sum, item) => sum + Math.round(item.quantity * item.price), 0)
-                - (payload.returnFee || 0)
-                - (payload.discount || 0);
-
-            if (totalRefund > 0) {
-                const { data: txn } = await supabase.from('vgvina_financial_transactions').insert({
-                    code: `REFUND-${payload.code}`,
-                    type: 'EXPENSE',
-                    transaction_date: payload.returnDate,
-                    amount: totalRefund,
-                    description: `Hoàn tiền cho phiếu trả hàng ${payload.code}`,
-                    account_id: payload.refundAccountId,
-                    employee_id: payload.assignedUserIds.length > 0 ? payload.assignedUserIds[0] : null,
-                    facility_id: payload.facilityId || null,
-                    partner_id: payload.partnerId || null
-                }).select().single();
-
-                if (txn && payload.assignedUserIds.length > 0) {
-                    const txnAssignees = payload.assignedUserIds.map(empId => ({
-                        transaction_id: txn.id,
-                        employee_id: empId
-                    }));
-                    await supabase.from('vgvina_transaction_assignees').insert(txnAssignees);
+        // 4. Determine whether related order is Sales or Purchase
+        let isSales = true;
+        let resolvedPartnerId = payload.partnerId;
+        if (payload.relatedOrderId) {
+            const { data: salesOrder } = await supabase
+                .from('vgvina_sales_orders')
+                .select('id, customer_id')
+                .eq('id', payload.relatedOrderId)
+                .maybeSingle();
+            if (salesOrder) {
+                isSales = true;
+                if (!resolvedPartnerId) resolvedPartnerId = salesOrder.customer_id;
+            } else {
+                const { data: purchaseOrder } = await supabase
+                    .from('vgvina_purchase_orders')
+                    .select('id, supplier_id')
+                    .eq('id', payload.relatedOrderId)
+                    .maybeSingle();
+                if (purchaseOrder) {
+                    isSales = false;
+                    if (!resolvedPartnerId) resolvedPartnerId = purchaseOrder.supplier_id;
                 }
             }
         }
 
-        // 5. If "Trừ công nợ", settle outstanding debts
-        if (payload.status !== 'PENDING' && payload.handlingMethod === 'Trừ công nợ' && payload.partnerId) {
-            let isSales = true;
-            if (payload.relatedOrderId) {
-                const { data: salesOrder } = await supabase
-                    .from('vgvina_sales_orders')
-                    .select('id')
-                    .eq('id', payload.relatedOrderId);
-                isSales = !!(salesOrder && salesOrder.length > 0);
+        const totalRefund = payload.items.reduce((sum, item) => sum + Math.round(item.quantity * item.price), 0)
+            - (payload.returnFee || 0)
+            - (payload.discount || 0);
+
+        // 5. If refund needed, create financial transaction & adjust cash/bank account balance atomically
+        if (payload.status !== 'PENDING' && payload.refundAccountId && payload.items.length > 0 && totalRefund > 0) {
+            const txnType = isSales ? 'EXPENSE' : 'INCOME';
+            const { data: txn } = await supabase.from('vgvina_financial_transactions').insert({
+                code: `REFUND-${payload.code}`,
+                type: txnType,
+                transaction_date: payload.returnDate,
+                amount: totalRefund,
+                description: `Hoàn tiền cho phiếu trả hàng ${payload.code}`,
+                account_id: payload.refundAccountId,
+                employee_id: payload.assignedUserIds.length > 0 ? payload.assignedUserIds[0] : null,
+                facility_id: payload.facilityId || null,
+                partner_id: resolvedPartnerId || null,
+                related_order_id: returnId,
+                related_order_type: 'RETURN'
+            }).select().single();
+
+            if (txn && payload.assignedUserIds.length > 0) {
+                const txnAssignees = payload.assignedUserIds.map(empId => ({
+                    transaction_id: txn.id,
+                    employee_id: empId
+                }));
+                await supabase.from('vgvina_transaction_assignees').insert(txnAssignees);
             }
 
-            const debtType = isSales ? 'RECEIVABLE' : 'PAYABLE';
-            const totalRefund = payload.items.reduce((sum, item) => sum + Math.round(item.quantity * item.price), 0)
-                - (payload.returnFee || 0)
-                - (payload.discount || 0);
+            const balanceDelta = txnType === 'INCOME' ? totalRefund : -totalRefund;
+            await accountService.adjustAccountBalance(payload.refundAccountId, balanceDelta);
+        }
 
-            if (totalRefund > 0) {
-                // A. Fetch outstanding debts for this partner
-                const { data: debts } = await supabase
-                    .from('vgvina_debt_transactions')
-                    .select('*')
-                    .eq('partner_id', payload.partnerId)
-                    .eq('type', debtType)
-                    .in('status', ['UNPAID', 'PARTIALLY_PAID'])
-                    .order('created_at', { ascending: true });
-
-                let remainingRefund = totalRefund;
-                if (debts && debts.length > 0) {
-                    for (const debt of debts) {
-                        if (remainingRefund <= 0) break;
-                        const debtAmount = Number(debt.amount);
-                        let updateData = {};
-                        if (remainingRefund >= debtAmount) {
-                            updateData = { amount: 0, status: 'PAID' };
-                            remainingRefund -= debtAmount;
-                        } else {
-                            updateData = { amount: debtAmount - remainingRefund, status: 'PARTIALLY_PAID' };
-                            remainingRefund = 0;
-                        }
-                        await supabase
-                            .from('vgvina_debt_transactions')
-                            .update(updateData)
-                            .eq('id', debt.id);
-                    }
-                }
-            }
+        // 6. If "Trừ công nợ", reconcile partner debts (FIFO + sync TK KN / TK Nợ NCC)
+        if (payload.status !== 'PENDING' && payload.handlingMethod === 'Trừ công nợ' && resolvedPartnerId) {
+            await debtService.reconcilePartnerDebts(resolvedPartnerId, 'Hệ thống');
         }
 
         return returnData;
@@ -853,26 +856,91 @@ export const orderService = {
     },
 
     async deleteReturnVoucher(id: string): Promise<void> {
+        const { data: rv } = await supabase
+            .from('vgvina_return_vouchers')
+            .select('id, code, related_order_id')
+            .eq('id', id)
+            .maybeSingle();
+
+        // Find and clean up any linked refund financial transaction
+        let refundTxns: any[] = [];
+        if (rv) {
+            const { data: linked } = await supabase
+                .from('vgvina_financial_transactions')
+                .select('id, amount, type, account_id, partner_id')
+                .or(`related_order_id.eq.${id},code.eq.REFUND-${rv.code}`);
+            refundTxns = linked || [];
+        }
+
+        let resolvedPartnerId: string | null = refundTxns.find(t => t.partner_id)?.partner_id || null;
+        if (!resolvedPartnerId && rv?.related_order_id) {
+            const { data: so } = await supabase
+                .from('vgvina_sales_orders')
+                .select('customer_id')
+                .eq('id', rv.related_order_id)
+                .maybeSingle();
+            if (so?.customer_id) {
+                resolvedPartnerId = so.customer_id;
+            } else {
+                const { data: po } = await supabase
+                    .from('vgvina_purchase_orders')
+                    .select('supplier_id')
+                    .eq('id', rv.related_order_id)
+                    .maybeSingle();
+                resolvedPartnerId = po?.supplier_id || null;
+            }
+        }
+
         await supabase.from('vgvina_return_voucher_items').delete().eq('return_id', id);
         await supabase.from('vgvina_return_assignees').delete().eq('return_id', id);
         const { error } = await supabase.from('vgvina_return_vouchers').delete().eq('id', id);
         if (error) throw error;
+
+        // Clean up refund transactions & reverse account balances after successful deletion
+        for (const txn of refundTxns) {
+            await supabase.from('vgvina_transaction_assignees').delete().eq('transaction_id', txn.id);
+            await supabase.from('vgvina_financial_transactions').delete().eq('id', txn.id);
+            if (txn.account_id) {
+                const amt = Number(txn.amount) || 0;
+                const reverseDelta = txn.type === 'INCOME' ? -amt : amt;
+                await accountService.adjustAccountBalance(txn.account_id, reverseDelta);
+            }
+        }
+
+        if (resolvedPartnerId) {
+            await debtService.reconcilePartnerDebts(resolvedPartnerId, 'Hệ thống');
+        } else {
+            await accountService.syncDebtAccountsBalance();
+        }
     },
 
     async getReturnVouchers(facilityId?: string, employeeId?: number): Promise<any[]> {
         try {
             let query = supabase
                 .from('vgvina_return_vouchers')
-                .select(`
-                    *,
-                    items:vgvina_return_voucher_items (
-                        *,
-                        product:product_id ( id, name, sku, unit )
-                    ),
-                    assignees:vgvina_return_assignees (
-                        employee:employee_id ( id, full_name )
-                    )
-                `)
+                .select(
+                    employeeId
+                        ? `
+                            *,
+                            items:vgvina_return_voucher_items (
+                                *,
+                                product:product_id ( id, name, sku, unit )
+                            ),
+                            assignees:vgvina_return_assignees!inner (
+                                employee:employee_id ( id, full_name )
+                            )
+                        `
+                        : `
+                            *,
+                            items:vgvina_return_voucher_items (
+                                *,
+                                product:product_id ( id, name, sku, unit )
+                            ),
+                            assignees:vgvina_return_assignees (
+                                employee:employee_id ( id, full_name )
+                            )
+                        `
+                )
                 .order('created_at', { ascending: false });
 
             if (employeeId) query = query.filter('vgvina_return_assignees.employee_id', 'eq', employeeId);
@@ -945,18 +1013,33 @@ export const orderService = {
         try {
             let query = supabase
                 .from('vgvina_internal_transfers')
-                .select(`
-                    *,
-                    from_facility:from_facility_id ( name ),
-                    to_facility:to_facility_id ( name ),
-                    items:vgvina_internal_transfer_items (
-                        *,
-                        product:product_id ( id, name, sku, unit, price )
-                    ),
-                    assignees:vgvina_internal_transfer_assignees (
-                        employee:employee_id ( id, full_name )
-                    )
-                `)
+                .select(
+                    employeeId
+                        ? `
+                            *,
+                            from_facility:from_facility_id ( name ),
+                            to_facility:to_facility_id ( name ),
+                            items:vgvina_internal_transfer_items (
+                                *,
+                                product:product_id ( id, name, sku, unit, price )
+                            ),
+                            assignees:vgvina_internal_transfer_assignees!inner (
+                                employee:employee_id ( id, full_name )
+                            )
+                        `
+                        : `
+                            *,
+                            from_facility:from_facility_id ( name ),
+                            to_facility:to_facility_id ( name ),
+                            items:vgvina_internal_transfer_items (
+                                *,
+                                product:product_id ( id, name, sku, unit, price )
+                            ),
+                            assignees:vgvina_internal_transfer_assignees (
+                                employee:employee_id ( id, full_name )
+                            )
+                        `
+                )
                 .order('created_at', { ascending: false });
 
             if (facilityId) {
@@ -1010,17 +1093,31 @@ export const orderService = {
         try {
             let query = supabase
                 .from('vgvina_scrapping_vouchers')
-                .select(`
-                    *,
-                    facility:facility_id ( name ),
-                    items:vgvina_scrapping_voucher_items (
-                        *,
-                        product:product_id ( id, name, sku, unit, price )
-                    ),
-                    assignees:vgvina_scrapping_assignees (
-                        employee:employee_id ( id, full_name )
-                    )
-                `)
+                .select(
+                    employeeId
+                        ? `
+                            *,
+                            facility:facility_id ( name ),
+                            items:vgvina_scrapping_voucher_items (
+                                *,
+                                product:product_id ( id, name, sku, unit, price )
+                            ),
+                            assignees:vgvina_scrapping_assignees!inner (
+                                employee:employee_id ( id, full_name )
+                            )
+                        `
+                        : `
+                            *,
+                            facility:facility_id ( name ),
+                            items:vgvina_scrapping_voucher_items (
+                                *,
+                                product:product_id ( id, name, sku, unit, price )
+                            ),
+                            assignees:vgvina_scrapping_assignees (
+                                employee:employee_id ( id, full_name )
+                            )
+                        `
+                )
                 .order('created_at', { ascending: false });
 
             if (facilityId) query = query.eq('facility_id', facilityId);
@@ -1060,6 +1157,12 @@ export const orderService = {
         }
     },
     async deleteSalesOrder(id: string) {
+        const { data: order } = await supabase
+            .from('vgvina_sales_orders')
+            .select('customer_id')
+            .eq('id', id)
+            .maybeSingle();
+
         // 1. Cleanup transactions and reverse balances
         await this.cleanupTransactions(id, 'SALES');
         // 2. Delete items
@@ -1067,9 +1170,21 @@ export const orderService = {
         // 3. Delete order
         const { error } = await supabase.from('vgvina_sales_orders').delete().eq('id', id);
         if (error) throw error;
+
+        if (order?.customer_id) {
+            await debtService.reconcilePartnerDebts(order.customer_id, 'Hệ thống');
+        } else {
+            await accountService.syncDebtAccountsBalance();
+        }
     },
 
     async deletePurchaseOrder(id: string) {
+        const { data: order } = await supabase
+            .from('vgvina_purchase_orders')
+            .select('supplier_id')
+            .eq('id', id)
+            .maybeSingle();
+
         // 1. Cleanup transactions and reverse balances
         await this.cleanupTransactions(id, 'PURCHASE');
         // 2. Delete items
@@ -1077,11 +1192,15 @@ export const orderService = {
         // 3. Delete order
         const { error } = await supabase.from('vgvina_purchase_orders').delete().eq('id', id);
         if (error) throw error;
+
+        if (order?.supplier_id) {
+            await debtService.reconcilePartnerDebts(order.supplier_id, 'Hệ thống');
+        } else {
+            await accountService.syncDebtAccountsBalance();
+        }
     },
 
     async cleanupTransactions(orderId: string, type: 'SALES' | 'PURCHASE') {
-        const isSales = type === 'SALES';
-
         // 1. Fetch related financial transactions to reverse balances
         const { data: txns } = await supabase
             .from('vgvina_financial_transactions')
@@ -1092,22 +1211,9 @@ export const orderService = {
         if (txns && txns.length > 0) {
             for (const txn of txns) {
                 if (txn.account_id) {
-                    const { data: account } = await supabase
-                        .from('vgvina_accounts')
-                        .select('balance')
-                        .eq('id', txn.account_id)
-                        .single();
-
-                    if (account) {
-                        const currentBalance = Number(account.balance) || 0;
-                        const amt = Number(txn.amount) || 0;
-                        // Reverse: Subtract if INCOME, add if EXPENSE
-                        const newBalance = txn.type === 'INCOME'
-                            ? currentBalance - amt
-                            : currentBalance + amt;
-
-                        await supabase.from('vgvina_accounts').update({ balance: newBalance }).eq('id', txn.account_id);
-                    }
+                    const amt = Number(txn.amount) || 0;
+                    const reverseDelta = txn.type === 'INCOME' ? -amt : amt;
+                    await accountService.adjustAccountBalance(txn.account_id, reverseDelta);
                 }
                 // Delete transaction assignees
                 await supabase.from('vgvina_transaction_assignees').delete().eq('transaction_id', txn.id);
@@ -1144,8 +1250,8 @@ export const orderService = {
         const oldStatus = existing.status;
         const newStatus = payload.status || oldStatus;
 
-        // 2. Cleanup old transactions if it was already COMPLETED
-        if (oldStatus === 'COMPLETED') {
+        // 2. Cleanup old transactions if it was previously effective (COMPLETED/DELIVERED)
+        if (isEffectiveOrderStatus(oldStatus)) {
             await this.cleanupTransactions(id, 'SALES');
         }
 
@@ -1201,8 +1307,8 @@ export const orderService = {
             if (statusError) throw statusError;
         }
 
-        // 6. Regenerate transactions if status is COMPLETED
-        if (newStatus === 'COMPLETED') {
+        // 6. Regenerate transactions if status is effective (COMPLETED/DELIVERED)
+        if (isEffectiveOrderStatus(newStatus)) {
             const fullPayload: CreateOrderPayload = {
                 code: payload.code || existing.code,
                 partnerId: payload.partnerId || existing.customer_id,
@@ -1237,12 +1343,15 @@ export const orderService = {
 
         if (!existing) throw new Error("Order not found");
 
-        // 2. Cleanup old transactions if it was already COMPLETED
-        if (existing.status === 'COMPLETED') {
+        const oldStatus = existing.status;
+        const newStatus = payload.status || oldStatus;
+
+        // 2. Cleanup old transactions if it was previously effective (COMPLETED/DELIVERED)
+        if (isEffectiveOrderStatus(oldStatus)) {
             await this.cleanupTransactions(id, 'PURCHASE');
         }
 
-        // 3. Update Order record
+        // 3. Update Order record (keep old status during item sync so DB triggers don't double-apply)
         const { error: orderError } = await supabase
             .from('vgvina_purchase_orders')
             .update({
@@ -1251,11 +1360,11 @@ export const orderService = {
                 facility_id: payload.facilityId,
                 assigned_user_id: payload.assignedUserIds && payload.assignedUserIds.length > 0 ? payload.assignedUserIds[0] : undefined,
                 order_date: payload.orderDate,
-                status: payload.status,
+                status: oldStatus,
                 total_amount: payload.totalAmount,
                 amount_paid: payload.amountPaid,
                 notes: payload.notes,
-                account_id: payload.accountId // NEW: Update account_id
+                account_id: payload.accountId
             })
             .eq('id', id);
 
@@ -1282,9 +1391,17 @@ export const orderService = {
             if (itemsError) throw itemsError;
         }
 
-        // 4. Regenerate transactions if status is COMPLETED
-        const newStatus = payload.status || existing.status;
-        if (newStatus === 'COMPLETED') {
+        // 4. Update status last so status-change trigger sees final items
+        if (newStatus !== oldStatus) {
+            const { error: statusError } = await supabase
+                .from('vgvina_purchase_orders')
+                .update({ status: newStatus })
+                .eq('id', id);
+            if (statusError) throw statusError;
+        }
+
+        // 5. Regenerate transactions if status is effective (COMPLETED/DELIVERED)
+        if (isEffectiveOrderStatus(newStatus)) {
             const fullPayload: CreateOrderPayload = {
                 code: payload.code || existing.code,
                 partnerId: payload.partnerId || existing.supplier_id,

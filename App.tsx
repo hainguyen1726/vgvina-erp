@@ -1,50 +1,63 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { supabase } from './src/supabaseClient';
 import Layout from './components/layout/Layout';
 import Dashboard from './pages/Dashboard';
-import IncomeExpense from './pages/IncomeExpense';
-import Warehouse from './pages/Warehouse';
-import SalesOrders from './pages/SalesOrders';
-import Debt from './pages/Debt';
-import Partners from './pages/Partners';
-import Users from './pages/Users';
-import UserProfile from './pages/UserProfile';
-import Admin from './pages/Admin';
-import ReportsLanding from './pages/ReportsLanding';
-import ReportIncomeExpenseCategory from './pages/ReportIncomeExpenseCategory';
-import ReportIncomeExpensePartner from './pages/ReportIncomeExpensePartner';
-import ReportDuplicates from './pages/ReportDuplicates';
-import AdminAccounts from './pages/AdminAccounts';
-import AdminCategories from './pages/AdminCategories';
-import AdminProductCategories from './pages/AdminProductCategories';
-import AdminPartners from './pages/AdminPartners';
-import { AdminAccountDetail } from './pages/AdminAccountDetail';
-import CreateVoucherLanding from './pages/CreateVoucherLanding';
-import Returns from './pages/Returns';
-import ReportScrapping from './pages/ReportScrapping';
-import AdminHistory from './pages/AdminHistory';
-import AdminRoles from './pages/AdminRoles';
-import AdminFacilities from './pages/AdminFacilities';
-import DebtAgingReport from './pages/DebtAgingReport';
-import DebtWarning from './pages/DebtWarning';
-import { BranchProvider, useBranch } from './contexts/BranchContext';
-import UserStatusGuard from './components/auth/UserStatusGuard';
-import More from './pages/More';
-import ReportInternalTransfer from './pages/ReportInternalTransfer';
-import ReportProductSales from './pages/ReportProductSales';
-import ReportInventorySummary from './pages/ReportInventorySummary';
 import Login from './pages/Login';
 import Register from './pages/Register';
-import PartnerStatement from './pages/PartnerStatement';
+import { BranchProvider, useBranch } from './contexts/BranchContext';
+import UserStatusGuard from './components/auth/UserStatusGuard';
 import { NotificationProvider } from './contexts/NotificationContext';
 import Notification from './components/ui/Notification';
+import ErrorBoundary from './components/ui/ErrorBoundary';
+import { isHkdSite } from './src/utils/tenant';
+
+const IncomeExpense = React.lazy(() => import('./pages/IncomeExpense'));
+const Warehouse = React.lazy(() => import('./pages/Warehouse'));
+const SalesOrders = React.lazy(() => import('./pages/SalesOrders'));
+const Debt = React.lazy(() => import('./pages/Debt'));
+const Partners = React.lazy(() => import('./pages/Partners'));
+const Users = React.lazy(() => import('./pages/Users'));
+const UserProfile = React.lazy(() => import('./pages/UserProfile'));
+const Admin = React.lazy(() => import('./pages/Admin'));
+const ReportsLanding = React.lazy(() => import('./pages/ReportsLanding'));
+const ReportIncomeExpenseCategory = React.lazy(() => import('./pages/ReportIncomeExpenseCategory'));
+const ReportIncomeExpensePartner = React.lazy(() => import('./pages/ReportIncomeExpensePartner'));
+const ReportDuplicates = React.lazy(() => import('./pages/ReportDuplicates'));
+const AdminAccounts = React.lazy(() => import('./pages/AdminAccounts'));
+const AdminCategories = React.lazy(() => import('./pages/AdminCategories'));
+const AdminProductCategories = React.lazy(() => import('./pages/AdminProductCategories'));
+const AdminPartners = React.lazy(() => import('./pages/AdminPartners'));
+const AdminAccountDetail = React.lazy(() =>
+  import('./pages/AdminAccountDetail').then((m) => ({ default: m.AdminAccountDetail }))
+);
+const CreateVoucherLanding = React.lazy(() => import('./pages/CreateVoucherLanding'));
+const Returns = React.lazy(() => import('./pages/Returns'));
+const ReportScrapping = React.lazy(() => import('./pages/ReportScrapping'));
+const AdminHistory = React.lazy(() => import('./pages/AdminHistory'));
+const AdminRoles = React.lazy(() => import('./pages/AdminRoles'));
+const AdminFacilities = React.lazy(() => import('./pages/AdminFacilities'));
+const DebtAgingReport = React.lazy(() => import('./pages/DebtAgingReport'));
+const DebtWarning = React.lazy(() => import('./pages/DebtWarning'));
+const More = React.lazy(() => import('./pages/More'));
+const ReportInternalTransfer = React.lazy(() => import('./pages/ReportInternalTransfer'));
+const ReportProductSales = React.lazy(() => import('./pages/ReportProductSales'));
+const ReportInventorySummary = React.lazy(() => import('./pages/ReportInventorySummary'));
+const PartnerStatement = React.lazy(() => import('./pages/PartnerStatement'));
+
+const PageLoader = () => (
+  <div className="min-h-[60vh] flex items-center justify-center">
+    <div className="text-center">
+      <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#0066cc] mx-auto mb-3"></div>
+      <p className="text-sm text-gray-500">Đang tải trang...</p>
+    </div>
+  </div>
+);
 
 const RequireAdmin = ({ children }: { children: React.ReactElement }) => {
-  const { currentUser } = useBranch();
+  const { currentUser, loading } = useBranch();
 
-  // Wait for user to load
-  if (!currentUser || !currentUser.role) {
+  if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="text-center">
@@ -53,6 +66,10 @@ const RequireAdmin = ({ children }: { children: React.ReactElement }) => {
         </div>
       </div>
     );
+  }
+
+  if (!currentUser) {
+    return <Navigate to="/login" replace />;
   }
 
   // Check if user is admin using multiple criteria
@@ -101,8 +118,7 @@ const ProtectedRoutes = ({ children }: { children: React.ReactElement }) => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
-    if (isHkd) {
+    if (isHkdSite()) {
       const localUser = localStorage.getItem('hkd_user');
       if (localUser) {
         setSession({ user: JSON.parse(localUser) });
@@ -149,8 +165,7 @@ const ProtectedRoutes = ({ children }: { children: React.ReactElement }) => {
 
 const App: React.FC = () => {
   useEffect(() => {
-    const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
-    if (isHkd) {
+    if (isHkdSite()) {
       document.title = 'Tuổi Ngọc';
       let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement;
       if (!link) {
@@ -214,64 +229,70 @@ const App: React.FC = () => {
     <NotificationProvider>
       <Notification />
       <BrowserRouter>
-        <Routes>
-          {/* Public routes */}
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
+        <ErrorBoundary>
+          <Routes>
+            {/* Public routes */}
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
 
-          {/* Protected routes */}
-          <Route
-            path="/*"
-            element={
-              <ProtectedRoutes>
-                <BranchProvider>
-                  <UserStatusGuard>
-                    <Layout>
-                      <Routes>
-                        <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                        <Route path="/dashboard" element={<Dashboard />} />
-                        <Route path="/thu-chi" element={<RequirePermission module="financial_transactions"><IncomeExpense /></RequirePermission>} />
-                        <Route path="/tao-phieu" element={<CreateVoucherLanding />} />
-                        <Route path="/cong-no" element={<RequirePermission module="debt"><Debt /></RequirePermission>} />
-                        <Route path="/canh-bao-no" element={<RequirePermission module="debt"><DebtWarning /></RequirePermission>} />
-                        <Route path="/doi-tac" element={<RequirePermission module="partners"><Partners /></RequirePermission>} />
+            {/* Protected routes */}
+            <Route
+              path="/*"
+              element={
+                <ProtectedRoutes>
+                  <BranchProvider>
+                    <UserStatusGuard>
+                      <Layout>
+                        <Suspense fallback={<PageLoader />}>
+                          <Routes>
+                            <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                            <Route path="/dashboard" element={<Dashboard />} />
+                            <Route path="/thu-chi" element={<RequirePermission module="financial_transactions"><IncomeExpense /></RequirePermission>} />
+                            <Route path="/tao-phieu" element={<CreateVoucherLanding />} />
+                            <Route path="/cong-no" element={<RequirePermission module="debt"><Debt /></RequirePermission>} />
+                            <Route path="/canh-bao-no" element={<RequirePermission module="debt"><DebtWarning /></RequirePermission>} />
+                            <Route path="/doi-tac" element={<RequirePermission module="partners"><Partners /></RequirePermission>} />
 
-                        <Route path="/bao-cao" element={<RequirePermission module="reports"><ReportsLanding /></RequirePermission>} />
-                        <Route path="/bao-cao/xuat-nhap" element={<SalesOrders />} />
-                        <Route path="/bao-cao/ton-kho" element={<RequirePermission module="inventory"><Warehouse /></RequirePermission>} />
-                        <Route path="/bao-cao/ban-hang-hang-hoa" element={<ReportProductSales />} />
-                        <Route path="/bao-cao/xuat-nhap-ton" element={<ReportInventorySummary />} />
-                        <Route path="/bao-cao/chuyen-kho" element={<ReportInternalTransfer />} />
-                        <Route path="/bao-cao/thu-chi-hang-muc" element={<ReportIncomeExpenseCategory />} />
-                        <Route path="/bao-cao/thu-chi-doi-tuong" element={<ReportIncomeExpensePartner />} />
-                        <Route path="/bao-cao/trung-lap" element={<ReportDuplicates />} />
-                        <Route path="/bao-cao/tra-hang" element={<Returns />} />
-                        <Route path="/bao-cao/so-chi-tiet-cong-no" element={<PartnerStatement />} />
-                        <Route path="/bao-cao/huy-hang" element={<ReportScrapping />} />
-                        <Route path="/bao-cao-cong-no" element={<DebtAgingReport />} />
+                            <Route path="/bao-cao" element={<RequirePermission module="reports"><ReportsLanding /></RequirePermission>} />
+                            <Route path="/bao-cao/xuat-nhap" element={<SalesOrders />} />
+                            <Route path="/bao-cao/ton-kho" element={<RequirePermission module="inventory"><Warehouse /></RequirePermission>} />
+                            <Route path="/bao-cao/ban-hang-hang-hoa" element={<ReportProductSales />} />
+                            <Route path="/bao-cao/xuat-nhap-ton" element={<ReportInventorySummary />} />
+                            <Route path="/bao-cao/chuyen-kho" element={<ReportInternalTransfer />} />
+                            <Route path="/bao-cao/thu-chi-hang-muc" element={<ReportIncomeExpenseCategory />} />
+                            <Route path="/bao-cao/thu-chi-doi-tuong" element={<ReportIncomeExpensePartner />} />
+                            <Route path="/bao-cao/trung-lap" element={<ReportDuplicates />} />
+                            <Route path="/bao-cao/tra-hang" element={<Returns />} />
+                            <Route path="/bao-cao/so-chi-tiet-cong-no" element={<PartnerStatement />} />
+                            <Route path="/bao-cao/huy-hang" element={<ReportScrapping />} />
+                            <Route path="/bao-cao-cong-no" element={<DebtAgingReport />} />
 
-                        <Route path="/profile" element={<UserProfile />} />
-                        <Route path="/more" element={<More />} />
+                            <Route path="/profile" element={<UserProfile />} />
+                            <Route path="/more" element={<More />} />
 
-                        {/* Application of Admin Protection */}
-                        <Route path="/admin" element={<RequireAdmin><Admin /></RequireAdmin>} />
-                        <Route path="/admin/tai-khoan" element={<RequireAdmin><AdminAccounts /></RequireAdmin>} />
-                        <Route path="/admin/tai-khoan/:accountId" element={<RequireAdmin><AdminAccountDetail /></RequireAdmin>} />
-                        <Route path="/admin/hang-muc" element={<RequireAdmin><AdminCategories /></RequireAdmin>} />
-                        <Route path="/admin/danh-muc-san-pham" element={<RequireAdmin><AdminProductCategories /></RequireAdmin>} />
-                        <Route path="/admin/doi-tuong" element={<RequireAdmin><AdminPartners /></RequireAdmin>} />
-                        <Route path="/admin/thanh-vien" element={<RequireAdmin><Users /></RequireAdmin>} />
-                        <Route path="/admin/history" element={<RequireAdmin><AdminHistory /></RequireAdmin>} />
-                        <Route path="/admin/roles" element={<RequireAdmin><AdminRoles /></RequireAdmin>} />
-                        <Route path="/admin/chi-nhanh" element={<RequireAdmin><AdminFacilities /></RequireAdmin>} />
-                      </Routes>
-                    </Layout>
-                  </UserStatusGuard>
-                </BranchProvider>
-              </ProtectedRoutes>
-            }
-          />
-        </Routes>
+                            {/* Application of Admin Protection */}
+                            <Route path="/admin" element={<RequireAdmin><Admin /></RequireAdmin>} />
+                            <Route path="/admin/tai-khoan" element={<RequireAdmin><AdminAccounts /></RequireAdmin>} />
+                            <Route path="/admin/tai-khoan/:accountId" element={<RequireAdmin><AdminAccountDetail /></RequireAdmin>} />
+                            <Route path="/admin/hang-muc" element={<RequireAdmin><AdminCategories /></RequireAdmin>} />
+                            <Route path="/admin/danh-muc-san-pham" element={<RequireAdmin><AdminProductCategories /></RequireAdmin>} />
+                            <Route path="/admin/doi-tuong" element={<RequireAdmin><AdminPartners /></RequireAdmin>} />
+                            <Route path="/admin/thanh-vien" element={<RequireAdmin><Users /></RequireAdmin>} />
+                            <Route path="/admin/history" element={<RequireAdmin><AdminHistory /></RequireAdmin>} />
+                            <Route path="/admin/roles" element={<RequireAdmin><AdminRoles /></RequireAdmin>} />
+                            <Route path="/admin/chi-nhanh" element={<RequireAdmin><AdminFacilities /></RequireAdmin>} />
+
+                            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                          </Routes>
+                        </Suspense>
+                      </Layout>
+                    </UserStatusGuard>
+                  </BranchProvider>
+                </ProtectedRoutes>
+              }
+            />
+          </Routes>
+        </ErrorBoundary>
       </BrowserRouter>
     </NotificationProvider>
   );

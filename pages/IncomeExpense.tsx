@@ -19,43 +19,8 @@ import { useNotification } from '../contexts/NotificationContext';
 import { useBranch } from '../contexts/BranchContext';
 import SearchableSelect from '../components/ui/SearchableSelect';
 import { RecordHistoryModal } from '../components/modals/RecordHistoryModal';
-
-// Confirmation Modal Component
-interface ConfirmationModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  onConfirm: () => void;
-  title: string;
-  message: string;
-}
-
-const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ isOpen, onClose, onConfirm, title, message }) => {
-  React.useEffect(() => {
-    const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    if (isOpen) window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [isOpen, onClose]);
-  if (!isOpen) return null;
-
-  return (
-    <div className="fixed inset-0 bg-black bg-opacity-60 z-[60] flex justify-center items-center p-4" onClick={onClose}>
-      <div className="bg-white rounded-lg shadow-xl w-full max-w-md" onClick={e => e.stopPropagation()}>
-        <div className="p-6">
-          <h3 className="text-lg font-bold text-gray-900">{title}</h3>
-          <p className="mt-2 text-sm text-gray-600">{message}</p>
-        </div>
-        <div className="border-t p-4 flex justify-end bg-gray-50 rounded-b-lg space-x-3">
-          <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50">
-            Hủy
-          </button>
-          <button onClick={onConfirm} className="px-4 py-2 text-sm font-medium bg-red-600 text-white rounded-md hover:bg-red-700">
-            Xác nhận Xóa
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-};
+import ConfirmationModal from '../components/modals/ConfirmationModal';
+import { isHkdSite } from '../src/utils/tenant';
 
 
 // Modal Component for Transaction Details
@@ -267,8 +232,7 @@ const IncomeExpense: React.FC = () => {
     accountService.getAccounts()
       .then(data => {
         // Filter out TK KN and TK Nợ NCC only for VGVINA
-        const isHkdSite = typeof window !== 'undefined' && (window.location.hostname === 'hkd.vgvina.com' || window.location.hostname.includes('hkd'));
-        const cashAccounts = isHkdSite ? data : data.filter(acc => acc.name !== 'TK KN' && acc.name !== 'TK Nợ NCC');
+        const cashAccounts = isHkdSite() ? data : data.filter(acc => acc.name !== 'TK KN' && acc.name !== 'TK Nợ NCC');
         setAccounts(cashAccounts);
       })
       .catch(err => console.error("Error loading accounts:", err));
@@ -367,8 +331,7 @@ const IncomeExpense: React.FC = () => {
         fromDate,
         toDate
       );
-      const isHkdSite = typeof window !== 'undefined' && (window.location.hostname === 'hkd.vgvina.com' || window.location.hostname.includes('hkd'));
-      const filteredData = isHkdSite ? data : data.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
+      const filteredData = isHkdSite() ? data : data.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
       setTransactions(filteredData);
     } catch (error) {
       console.error("Failed to fetch transactions", error);
@@ -903,6 +866,7 @@ const IncomeExpense: React.FC = () => {
         onConfirm={handleConfirmDelete}
         title="Xác nhận Xóa Giao Dịch"
         message={`Bạn có chắc chắn muốn xóa giao dịch "${itemToDelete?.code}" không? Hành động này không thể hoàn tác.`}
+        confirmText="Xác nhận Xóa"
       />
       <EditTransactionModal
         isOpen={isEditModalOpen}

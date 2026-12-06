@@ -12,6 +12,8 @@ import Pagination from '../components/ui/Pagination';
 import { ExportIcon, SearchIcon, ChevronLeftIcon, ChevronRightIcon, PrintIcon, CloseIcon } from '../components/icons/Icons';
 import * as XLSX from 'xlsx-js-style';
 import PrintVoucherTemplate from '../components/print/PrintVoucherTemplate';
+import { fetchAllRows } from '../src/utils/supabasePagination';
+import { getReturnNetTotal } from '../src/utils/debtNoticeCalculator';
 
 const formatCurrency = (val: number) => {
   return Math.round(val || 0).toLocaleString('vi-VN') + ' ₫';
@@ -33,6 +35,7 @@ export const DebtWarning: React.FC = () => {
   const [partners, setPartners] = useState<Partner[]>([]);
   const [salesOrders, setSalesOrders] = useState<SalesOrder[]>([]);
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
+  const [returnVouchers, setReturnVouchers] = useState<any[]>([]);
 
   // Filter & Search states
   const [searchTerm, setSearchTerm] = useState('');
@@ -59,7 +62,7 @@ export const DebtWarning: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [selectedFacilityId]);
 
   const fetchData = async () => {
     try {
@@ -67,11 +70,13 @@ export const DebtWarning: React.FC = () => {
 
       const partnersPromise = (async () => {
         try {
-          const { data, error } = await supabase
-            .from('vgvina_partners')
-            .select('id, name, phone, address, tax_code, payment_due_days, type, payment_term');
-          if (error) throw error;
-          const allPartners = data || [];
+          const allPartners = await fetchAllRows<any>((from, to) =>
+            supabase
+              .from('vgvina_partners')
+              .select('id, name, phone, address, tax_code, payment_due_days, type, payment_term')
+              .order('id', { ascending: true })
+              .range(from, to)
+          );
           return allPartners.filter(p =>
             !p.type ||
             p.type === PartnerType.CUSTOMER ||
@@ -86,27 +91,16 @@ export const DebtWarning: React.FC = () => {
 
       const ordersPromise = (async () => {
         try {
-          const { data, error } = await supabase
-            .from('vgvina_sales_orders')
-            .select('id, code, order_date, total_amount, amount_paid, status, facility_id, customer_id, notes, partner:customer_id(name), facility:facility_id(name)')
-            .in('status', ['COMPLETED', 'DELIVERED'])
-            .order('order_date', { ascending: false });
-
-          if (error) {
-            console.error('Error fetching sales orders:', error);
-            const { data: fallbackData } = await supabase
+          const data = await fetchAllRows<any>((from, to) => {
+            let q = supabase
               .from('vgvina_sales_orders')
-              .select('id, code, order_date, total_amount, amount_paid, status, facility_id, customer_id, notes')
+              .select('id, code, order_date, total_amount, amount_paid, status, facility_id, customer_id, notes, partner:customer_id(name), facility:facility_id(name)')
               .in('status', ['COMPLETED', 'DELIVERED'])
-              .order('order_date', { ascending: false });
-
-            return (fallbackData || []).map((o: any) => ({
-              ...o,
-              customer_name: '',
-              facility_name: '',
-              items: []
-            }));
-          }
+              .order('order_date', { ascending: false })
+              .range(from, to);
+            if (selectedFacilityId) q = q.eq('facility_id', selectedFacilityId);
+            return q;
+          });
 
           return (data || []).map((o: any) => ({
             ...o,
@@ -122,21 +116,25 @@ export const DebtWarning: React.FC = () => {
 
       const txnsPromise = (async () => {
         try {
-          const { data, error } = await supabase
-            .from('vgvina_financial_transactions')
-            .select('id, code, type, transaction_date, amount, partner_id')
-            .eq('type', 'INCOME');
-          if (error) {
-            console.error('Error fetching financial transactions:', error);
-            return [];
-          }
+          const data = await fetchAllRows<any>((from, to) => {
+            let q = supabase
+              .from('vgvina_financial_transactions')
+              .select('id, code, type, transaction_date, amount, partner_id, related_order_id, account:account_id(name)')
+              .eq('type', 'INCOME')
+              .order('id', { ascending: true })
+              .range(from, to);
+            if (selectedFacilityId) q = q.eq('facility_id', selectedFacilityId);
+            return q;
+          });
           return (data || []).map((t: any) => ({
             id: String(t.id),
             code: t.code,
             type: t.type,
             transaction_date: t.transaction_date,
             amount: Number(t.amount) || 0,
-            partnerId: t.partner_id ? String(t.partner_id) : undefined
+            partnerId: t.partner_id ? String(t.partner_id) : undefined,
+            account_name: (t.account as any)?.name || '',
+            related_order_id: t.related_order_id ? String(t.related_order_id) : undefined
           }));
         } catch (e) {
           console.error('Error fetching txns:', e);
@@ -144,15 +142,34 @@ export const DebtWarning: React.FC = () => {
         }
       })();
 
-      const [customers, ordersData, txnsData] = await Promise.all([
+      const returnsPromise = (async () => {
+        try {
+          const data = await fetchAllRows<any>((from, to) =>
+            supabase
+              .from('vgvina_return_vouchers')
+              .select('id, related_order_id, status, return_fee, discount, items:vgvina_return_voucher_items(quantity, price)')
+              .in('status', ['COMPLETED', 'APPROVED'])
+              .order('id', { ascending: true })
+              .range(from, to)
+          );
+          return data || [];
+        } catch (e) {
+          console.error('Error fetching returns for debt warnings:', e);
+          return [];
+        }
+      })();
+
+      const [customers, ordersData, txnsData, returnsData] = await Promise.all([
         partnersPromise,
         ordersPromise,
-        txnsPromise
+        txnsPromise,
+        returnsPromise
       ]);
 
       setPartners(customers || []);
       setSalesOrders(ordersData || []);
       setTransactions(txnsData || []);
+      setReturnVouchers(returnsData || []);
     } catch (err: any) {
       console.error('Error fetching data for debt warnings:', err);
       showNotification('Không thể tải dữ liệu cảnh báo nợ', 'error');
@@ -189,15 +206,27 @@ export const DebtWarning: React.FC = () => {
       }
     });
 
-    // Pre-group payment transactions (Phiếu Thu) sum by partner ID & partner Name
+    // Pre-group linked payments by order ID and standalone payments by partner ID
+    const linkedPaidByOrderMap = new Map<string, number>();
     const paymentsByPartnerMap = new Map<string, number>();
-    (transactions || []).forEach(t => {
+    const orderByIdMap = new Map<string, SalesOrder>();
+    salesOrders.forEach(o => orderByIdMap.set(o.id, o));
+
+    (transactions || []).forEach((t: any) => {
       if (t.type !== TransactionType.INCOME && String(t.type) !== 'INCOME') return;
       if (t.account_name === 'TK KN' || t.account_name === 'TK Nợ NCC') return;
       if (t.code && (t.code.startsWith('PT(N)') || t.code.startsWith('PC(N)'))) return;
 
       const amt = Number(t.amount) || 0;
       if (amt <= 0) return;
+
+      if (t.related_order_id && orderByIdMap.has(t.related_order_id)) {
+        linkedPaidByOrderMap.set(
+          t.related_order_id,
+          (linkedPaidByOrderMap.get(t.related_order_id) || 0) + amt
+        );
+        return;
+      }
 
       if (t.partnerId) {
         const pId = String(t.partnerId);
@@ -207,6 +236,16 @@ export const DebtWarning: React.FC = () => {
         const pName = t.partner_name.trim().toLowerCase();
         paymentsByPartnerMap.set(pName, (paymentsByPartnerMap.get(pName) || 0) + amt);
       }
+    });
+
+    // Add approved return vouchers into partner credit pool (reduces FIFO debt)
+    (returnVouchers || []).forEach((r: any) => {
+      const linkedOrder = orderByIdMap.get(r.related_order_id) as any;
+      if (!linkedOrder?.customer_id) return;
+      const net = getReturnNetTotal(r);
+      if (net <= 0) return;
+      const pId = String(linkedOrder.customer_id);
+      paymentsByPartnerMap.set(pId, (paymentsByPartnerMap.get(pId) || 0) + net);
     });
 
     const warnings: DebtWarningItem[] = [];
@@ -239,10 +278,12 @@ export const DebtWarning: React.FC = () => {
       const customerOrders = Array.from(orderMap.values())
         .sort((a, b) => new Date(a.order_date).getTime() - new Date(b.order_date).getTime());
 
-      // Track un-deducted initial balance per order
+      // Track un-deducted initial balance per order (from linked payments, not overwritten amount_paid)
       const orderList = customerOrders.map(o => {
         const total = Number(o.total_amount) || 0;
-        const paidAtOrder = Number(o.amount_paid) || 0;
+        const paidAtOrder = linkedPaidByOrderMap.has(o.id)
+          ? linkedPaidByOrderMap.get(o.id)!
+          : (Number(o.amount_paid) || 0);
         const initialDebt = Math.max(0, total - paidAtOrder);
         return {
           order: o,

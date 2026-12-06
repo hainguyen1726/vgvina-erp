@@ -2,14 +2,14 @@ import React from 'react';
 import { useBranch } from '../contexts/BranchContext';
 import { supabase } from '../src/supabaseClient';
 import { useNavigate } from 'react-router-dom';
+import { isHkdSite } from '../src/utils/tenant';
 
 const PendingApproval: React.FC = () => {
     const { currentUser } = useBranch();
     const navigate = useNavigate();
 
     const handleLogout = async () => {
-        const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
-        if (isHkd) {
+        if (isHkdSite()) {
             localStorage.removeItem('hkd_user');
         } else {
             await supabase.auth.signOut();

@@ -1,19 +1,31 @@
 import { supabase } from '../supabaseClient';
-import { Debt, DebtStatus } from '../../types';
+import { Debt } from '../../types';
 import { accountService } from './accountService';
+import { computeFifoDebtReconciliation, OrderSnapshot, PaymentCredit } from '../utils/debtReconcileCore';
 
 export const debtService = {
     async getDebts(facilityId?: string, employeeId?: number): Promise<Debt[]> {
         let query = supabase
             .from('vgvina_debt_transactions')
-            .select(`
-                *,
-                partner:partner_id ( name ),
-                facility:facility_id ( name ),
-                assignees:vgvina_debt_assignees (
-                    employee:employee_id ( id, full_name )
-                )
-            `)
+            .select(
+                employeeId
+                    ? `
+                        *,
+                        partner:partner_id ( name ),
+                        facility:facility_id ( name ),
+                        assignees:vgvina_debt_assignees!inner (
+                            employee:employee_id ( id, full_name )
+                        )
+                    `
+                    : `
+                        *,
+                        partner:partner_id ( name ),
+                        facility:facility_id ( name ),
+                        assignees:vgvina_debt_assignees (
+                            employee:employee_id ( id, full_name )
+                        )
+                    `
+            )
             .order('due_date', { ascending: true });
 
         if (facilityId) {
@@ -21,7 +33,7 @@ export const debtService = {
         }
 
         if (employeeId) {
-            query = query.filter('vgvina_debt_assignees.employee_id', 'eq', employeeId);
+            query = query.eq('vgvina_debt_assignees.employee_id', employeeId);
         }
 
         const { data, error } = await query;
@@ -36,7 +48,7 @@ export const debtService = {
             partner_id: d.partner_id,
             partner_name: d.partner?.name,
             amount: d.amount,
-            due_date: d.due_date || d.created_at, // Fallback if no due_date
+            due_date: d.due_date || d.created_at,
             status: d.status,
             assigned_user_ids: (d.assignees || []).map((a: any) => String(a.employee?.id)),
             assigned_user_names: (d.assignees || []).map((a: any) => a.employee?.full_name).filter(Boolean),
@@ -63,7 +75,7 @@ export const debtService = {
         const { data, error } = await supabase
             .from('vgvina_debt_transactions')
             .insert(debts.map(d => ({
-                partner_id: d.partner_name, // Note: Assuming mapped to ID or name handling
+                partner_id: d.partner_id || d.partner_name,
                 amount: d.amount,
                 due_date: d.due_date,
                 status: d.status,
@@ -84,7 +96,11 @@ export const debtService = {
         if (error) throw error;
     },
 
-    async reconcilePartnerDebts(partnerId: string, operatorName: string): Promise<void> {
+    async reconcilePartnerDebts(
+        partnerId: string,
+        operatorName: string,
+        options?: { skipAccountSync?: boolean }
+    ): Promise<void> {
         if (!partnerId) return;
 
         // 1. Fetch all debts of partner
@@ -99,176 +115,166 @@ export const debtService = {
             throw debtsError;
         }
 
-        if (!debts || debts.length === 0) return;
-
-        // 2. Fetch sales/purchase orders to find original amount
-        const orderIds = debts.map(d => d.related_order_id).filter(Boolean);
-        let salesOrders: any[] = [];
-        let purchaseOrders: any[] = [];
-
-        if (orderIds.length > 0) {
-            const { data: sales } = await supabase
-                .from('vgvina_sales_orders')
-                .select('id, total_amount, discount, amount_paid')
-                .in('id', orderIds);
-            salesOrders = sales || [];
-
-            const { data: purchases } = await supabase
-                .from('vgvina_purchase_orders')
-                .select('id, total_amount, discount, amount_paid')
-                .in('id', orderIds);
-            purchaseOrders = purchases || [];
+        if (!debts || debts.length === 0) {
+            if (!options?.skipAccountSync) {
+                try {
+                    await accountService.syncDebtAccountsBalance();
+                } catch (syncErr) {
+                    console.error('[reconcilePartnerDebts] Failed to sync debt accounts balance:', syncErr);
+                }
+            }
+            return;
         }
 
-        const orderMap = new Map<string, number>();
-        salesOrders.forEach(o => {
-            const amt = Number(o.total_amount) - Number(o.discount || 0) - Number(o.amount_paid);
-            orderMap.set(o.id, amt);
-        });
-        purchaseOrders.forEach(o => {
-            const amt = Number(o.total_amount) - Number(o.discount || 0) - Number(o.amount_paid);
-            orderMap.set(o.id, amt);
-        });
+        // 2. Fetch sales/purchase orders of this partner (using actual columns in DB)
+        const [salesRes, purchasesRes, accountsRes] = await Promise.all([
+            supabase
+                .from('vgvina_sales_orders')
+                .select('id, total_amount, amount_paid, status')
+                .eq('customer_id', partnerId),
+            supabase
+                .from('vgvina_purchase_orders')
+                .select('id, total_amount, amount_paid, status')
+                .eq('supplier_id', partnerId),
+            supabase
+                .from('vgvina_accounts')
+                .select('id, name')
+        ]);
 
-        // 3. Reconstruct original debts amount (and clean up status back to UNPAID for calculation)
-        const processedDebts = debts.map(d => {
-            let originalAmount = Number(d.amount);
-            if (d.related_order_id && orderMap.has(d.related_order_id)) {
-                originalAmount = orderMap.get(d.related_order_id)!;
-            }
-            return {
-                ...d,
-                originalAmount,
-                currentAmount: originalAmount,
-                currentStatus: 'UNPAID'
-            };
-        });
+        if (salesRes.error) throw salesRes.error;
+        if (purchasesRes.error) throw purchasesRes.error;
+        if (accountsRes.error) throw accountsRes.error;
 
-        // 4. Fetch all real payments (exclude virtual TK KN / TK Nợ NCC account transactions)
-        const { data: accounts } = await supabase
-            .from('vgvina_accounts')
-            .select('id, name');
-        const debtAccountIds = (accounts || [])
-            .filter(a => a.name === 'TK KN' || a.name === 'TK Nợ NCC')
-            .map(a => a.id);
+        const salesOrders = salesRes.data || [];
+        const purchaseOrders = purchasesRes.data || [];
 
-        let query = supabase
+        const ordersById = new Map<string, OrderSnapshot>();
+        const partnerSalesIds = new Set<string>();
+        const partnerPurchaseIds = new Set<string>();
+
+        for (const o of salesOrders) {
+            ordersById.set(o.id, o);
+            partnerSalesIds.add(o.id);
+        }
+        for (const o of purchaseOrders) {
+            ordersById.set(o.id, o);
+            partnerPurchaseIds.add(o.id);
+        }
+
+        const debtAccountIds = new Set(
+            (accountsRes.data || [])
+                .filter(a => a.name === 'TK KN' || a.name === 'TK Nợ NCC')
+                .map(a => a.id)
+        );
+
+        // 3. Fetch real financial transactions for this partner
+        const { data: txns, error: txnsError } = await supabase
             .from('vgvina_financial_transactions')
-            .select('*')
+            .select('id, code, type, amount, account_id, related_order_id, related_order_type, transaction_date')
             .eq('partner_id', partnerId)
             .order('transaction_date', { ascending: true });
 
-        if (debtAccountIds.length > 0) {
-            query = query.not('account_id', 'in', `(${debtAccountIds.join(',')})`);
-        }
-
-        const { data: txns, error: txnsError } = await query;
         if (txnsError) {
             console.error('[reconcilePartnerDebts] Error fetching payment transactions:', txnsError);
             throw txnsError;
         }
 
-        // Cash payments prefix code is usually PT- (Income) or PC- (Expense)
-        // Chỉ lấy các phiếu thu/chi thực tế độc lập (không có related_order_id) để cấn trừ công nợ
-        const realPayments = (txns || []).filter(t => 
-            (t.code.startsWith('PT-') || t.code.startsWith('PC-')) && 
-            !t.related_order_id
-        );
+        const realTxns = (txns || []).filter(t => !t.account_id || !debtAccountIds.has(t.account_id));
 
-        // 5. Apply payments to debts using FIFO
-        realPayments.forEach(pay => {
-            const payAmount = Number(pay.amount);
-            const debtType = pay.type === 'INCOME' ? 'RECEIVABLE' : 'PAYABLE';
-            let remaining = payAmount;
-
-            for (const debt of processedDebts) {
-                if (remaining <= 0) break;
-                if (debt.type !== debtType || debt.currentStatus === 'PAID') continue;
-
-                const debtAmt = debt.currentAmount;
-                if (remaining >= debtAmt) {
-                    remaining -= debtAmt;
-                    debt.currentAmount = 0;
-                    debt.currentStatus = 'PAID';
-                } else {
-                    debt.currentAmount = debtAmt - remaining;
-                    debt.currentStatus = 'PARTIALLY_PAID';
-                    remaining = 0;
-                }
+        // Build initial paid amounts directly linked to orders (never rely on overwritten amount_paid)
+        const linkedPaidByOrderId = new Map<string, number>();
+        for (const t of realTxns) {
+            if (t.related_order_id && (t.related_order_type === 'SALES' || t.related_order_type === 'PURCHASE')) {
+                linkedPaidByOrderId.set(
+                    t.related_order_id,
+                    (linkedPaidByOrderId.get(t.related_order_id) || 0) + (Number(t.amount) || 0)
+                );
             }
-        });
+        }
 
-        // 6. Update database for changed debts
-        for (const debt of processedDebts) {
-            // Find the original DB record to check if amount or status changed
-            const originalDbRecord = debts.find(d => d.id === debt.id);
-            if (!originalDbRecord) continue;
+        // Standalone payments (regardless of code prefix PT-/PC-/etc.)
+        const credits: PaymentCredit[] = realTxns
+            .filter(t => !t.related_order_id && (t.type === 'INCOME' || t.type === 'EXPENSE'))
+            .map(t => ({
+                amount: Number(t.amount) || 0,
+                debtType: (t.type === 'INCOME' ? 'RECEIVABLE' : 'PAYABLE') as 'RECEIVABLE' | 'PAYABLE'
+            }));
 
-            const isAmountChanged = Number(originalDbRecord.amount) !== debt.currentAmount;
-            const isStatusChanged = originalDbRecord.status !== debt.currentStatus;
+        // 4. Include approved/completed return vouchers with handling_method = 'Trừ công nợ'
+        const allPartnerOrderIds = [...partnerSalesIds, ...partnerPurchaseIds];
+        if (allPartnerOrderIds.length > 0) {
+            const { data: returnVouchers, error: returnError } = await supabase
+                .from('vgvina_return_vouchers')
+                .select(`
+                    id, related_order_id, status, handling_method, return_fee, discount,
+                    items:vgvina_return_voucher_items(quantity, price)
+                `)
+                .in('related_order_id', allPartnerOrderIds)
+                .in('status', ['COMPLETED', 'APPROVED'])
+                .eq('handling_method', 'Trừ công nợ');
 
-            if (isAmountChanged || isStatusChanged) {
-                // Prepare new notes suffix with operator and date
-                let baseNotes = originalDbRecord.notes || '';
-                const syncNoteIdx = baseNotes.indexOf(' [Đồng bộ');
-                if (syncNoteIdx !== -1) {
-                    baseNotes = baseNotes.substring(0, syncNoteIdx);
-                }
-                const currentDateStr = new Date().toLocaleDateString('vi-VN');
-                const syncNote = ` [Đồng bộ ${currentDateStr} bởi ${operatorName}]`;
-                const newNotes = baseNotes + syncNote;
+            if (returnError) {
+                console.error('[reconcilePartnerDebts] Error fetching return vouchers:', returnError);
+            } else {
+                for (const rv of returnVouchers || []) {
+                    const itemsTotal = (rv.items || []).reduce(
+                        (sum: number, it: any) => sum + Math.round((Number(it.quantity) || 0) * (Number(it.price) || 0)),
+                        0
+                    );
+                    const netTotal = itemsTotal - (Number(rv.return_fee) || 0) - (Number(rv.discount) || 0);
+                    if (netTotal <= 0) continue;
 
-                const { error: updateError } = await supabase
-                    .from('vgvina_debt_transactions')
-                    .update({
-                        amount: debt.currentAmount,
-                        status: debt.currentStatus,
-                        notes: newNotes
-                    })
-                    .eq('id', debt.id);
-
-                if (updateError) {
-                    console.error(`[reconcilePartnerDebts] Error updating debt ID ${debt.id}:`, updateError);
-                }
-
-                // Cập nhật ngược lại trạng thái thanh toán và số tiền đã thanh toán của đơn hàng bán/mua tương ứng
-                if (debt.related_order_id) {
-                    const orderId = debt.related_order_id;
-                    const isSales = debt.type === 'RECEIVABLE';
-                    const targetTable = isSales ? 'vgvina_sales_orders' : 'vgvina_purchase_orders';
-                    
-                    try {
-                        const { data: orderData, error: fetchOrderError } = await supabase
-                            .from(targetTable)
-                            .select('total_amount, discount')
-                            .eq('id', orderId)
-                            .maybeSingle();
-                            
-                        if (!fetchOrderError && orderData) {
-                            const totalAmount = Number(orderData.total_amount) || 0;
-                            const discount = Number(orderData.discount) || 0;
-                            const newAmountPaid = totalAmount - discount - debt.currentAmount;
-                            
-                            await supabase
-                                .from(targetTable)
-                                .update({
-                                    amount_paid: newAmountPaid,
-                                    payment_status: debt.currentStatus
-                                })
-                                .eq('id', orderId);
-                        }
-                    } catch (err) {
-                        console.error(`[reconcilePartnerDebts] Failed to update order ${orderId} in ${targetTable}:`, err);
-                    }
+                    credits.push({
+                        amount: netTotal,
+                        debtType: partnerSalesIds.has(rv.related_order_id) ? 'RECEIVABLE' : 'PAYABLE'
+                    });
                 }
             }
         }
 
-        // Synchronize TK KN & TK Nợ NCC balances
-        try {
-            await accountService.syncDebtAccountsBalance();
-        } catch (syncErr) {
-            console.error('[reconcilePartnerDebts] Failed to sync debt accounts balance:', syncErr);
+        // 5. Compute pure FIFO reconciliation without mutating orders.amount_paid
+        const results = computeFifoDebtReconciliation({
+            debts,
+            ordersById,
+            linkedPaidByOrderId,
+            credits
+        });
+
+        // 6. Persist only changed debt records
+        const currentDateStr = new Date().toLocaleDateString('vi-VN');
+        for (const res of results) {
+            if (!res.changed) continue;
+            const originalDbRecord = debts.find(d => d.id === res.id);
+            if (!originalDbRecord) continue;
+
+            let baseNotes = originalDbRecord.notes || '';
+            const syncNoteIdx = baseNotes.indexOf(' [Đồng bộ');
+            if (syncNoteIdx !== -1) {
+                baseNotes = baseNotes.substring(0, syncNoteIdx);
+            }
+            const newNotes = baseNotes + ` [Đồng bộ ${currentDateStr} bởi ${operatorName}]`;
+
+            const { error: updateError } = await supabase
+                .from('vgvina_debt_transactions')
+                .update({
+                    amount: res.currentAmount,
+                    status: res.currentStatus,
+                    notes: newNotes
+                })
+                .eq('id', res.id);
+
+            if (updateError) {
+                console.error(`[reconcilePartnerDebts] Error updating debt ID ${res.id}:`, updateError);
+            }
+        }
+
+        // 7. Synchronize TK KN & TK Nợ NCC balances (unless batched)
+        if (!options?.skipAccountSync) {
+            try {
+                await accountService.syncDebtAccountsBalance();
+            } catch (syncErr) {
+                console.error('[reconcilePartnerDebts] Failed to sync debt accounts balance:', syncErr);
+            }
         }
     },
 
@@ -282,10 +288,17 @@ export const debtService = {
 
         for (const p of partners) {
             try {
-                await this.reconcilePartnerDebts(p.id, operatorName);
+                await this.reconcilePartnerDebts(p.id, operatorName, { skipAccountSync: true });
             } catch (e) {
                 console.error(`[reconcileAllPartnersDebts] Failed for partner ${p.id}:`, e);
             }
+        }
+
+        // Sync TK KN & TK Nợ NCC once after all partners are reconciled
+        try {
+            await accountService.syncDebtAccountsBalance();
+        } catch (syncErr) {
+            console.error('[reconcileAllPartnersDebts] Failed to sync debt accounts balance:', syncErr);
         }
     }
 };

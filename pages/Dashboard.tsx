@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { formatDate } from '../src/utils/dateUtils';
+import { formatDate, formatDateToYYYYMMDD } from '../src/utils/dateUtils';
+import { isHkdSite } from '../src/utils/tenant';
 import { Link } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList } from 'recharts';
 import FilterBar from '../components/ui/FilterBar';
@@ -13,45 +14,9 @@ import { ChevronDownIcon, EditIcon, DeleteIcon, CongNoIcon, KhoIcon, DonHangIcon
 import EditTransactionModal from '../components/modals/EditTransactionModal';
 import { useNotification } from '../contexts/NotificationContext';
 import { useBranch } from '../contexts/BranchContext';
+import ConfirmationModal from '../components/modals/ConfirmationModal';
 
 type MetricType = 'sales' | 'expenses';
-
-// Confirmation Modal Component
-interface ConfirmationModalProps {
-    isOpen: boolean;
-    onClose: () => void;
-    onConfirm: () => void;
-    title: string;
-    message: string;
-}
-
-const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ isOpen, onClose, onConfirm, title, message }) => {
-    React.useEffect(() => {
-        const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-        if (isOpen) window.addEventListener('keydown', handleEsc);
-        return () => window.removeEventListener('keydown', handleEsc);
-    }, [isOpen, onClose]);
-    if (!isOpen) return null;
-
-    return (
-        <div className="fixed inset-0 bg-black bg-opacity-60 z-[60] flex justify-center items-center p-4" onClick={onClose}>
-            <div className="bg-white rounded-lg shadow-xl w-full max-w-md" onClick={e => e.stopPropagation()}>
-                <div className="p-6">
-                    <h3 className="text-lg font-bold text-gray-900">{title}</h3>
-                    <p className="mt-2 text-sm text-gray-600">{message}</p>
-                </div>
-                <div className="border-t p-4 flex justify-end bg-gray-50 rounded-b-lg space-x-3">
-                    <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50">
-                        Hủy
-                    </button>
-                    <button onClick={onConfirm} className="px-4 py-2 text-sm font-medium bg-red-600 text-white rounded-md hover:bg-red-700">
-                        Xác nhận Xóa
-                    </button>
-                </div>
-            </div>
-        </div>
-    );
-};
 
 // Modal Component for Transaction Details
 const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotification }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void, showNotification: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void }) => {
@@ -62,9 +27,14 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotificati
     }, [item, onClose]);
     if (!item) return null;
 
-    const handleExport = () => {
-        console.log("Exporting transaction to Excel:", JSON.stringify(item, null, 2));
-        showNotification(`Đã xuất dữ liệu cho phiếu ${item.code} ra console.`, 'info');
+    const handleExport = async () => {
+        try {
+            const { excelUtils } = await import('../src/utils/excelUtils');
+            excelUtils.exportIncomeExpenseVoucherStyled(item);
+            showNotification(`Đã xuất file Excel cho phiếu ${item.code}`, 'success');
+        } catch (err: any) {
+            showNotification(`Không thể xuất file Excel: ${err.message}`, 'error');
+        }
     };
 
     return (
@@ -155,7 +125,10 @@ const getDateRanges = (filter: string, customDates?: { from: Date; to: Date }): 
         case 'Tuần này':
             const dayOfWeek = now.getDay();
             const diff = now.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1);
-            currentStart = new Date(new Date(now.setDate(diff)).setHours(0, 0, 0, 0));
+            const weekMonday = new Date(now);
+            weekMonday.setDate(diff);
+            weekMonday.setHours(0, 0, 0, 0);
+            currentStart = weekMonday;
             currentEnd = endOfToday;
             previousStart = new Date(currentStart.getTime() - 7 * 86400000);
             previousEnd = new Date(currentStart.getTime() - 1); previousEnd.setHours(23, 59, 59, 999);
@@ -250,7 +223,7 @@ const Dashboard: React.FC = () => {
                         lastYearRange[0].getTime()
                     );
                     if (minTime > 0) {
-                        startDate = new Date(minTime).toISOString().split('T')[0];
+                        startDate = formatDateToYYYYMMDD(new Date(minTime));
                     }
                 }
 
@@ -263,31 +236,14 @@ const Dashboard: React.FC = () => {
 
                 // Filter internal accounting entries (TK KN, TK Nợ NCC) only for VGVINA.
                 // HKD only uses these two accounts, so filtering would remove all transactions.
-                const isHkdSite = window.location.hostname === 'hkd.vgvina.com' || window.location.hostname.includes('hkd');
-                const filteredTxs = isHkdSite
+                const filteredTxs = isHkdSite()
                     ? txs
                     : txs.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
                 setTransactions(filteredTxs);
                 setSalesOrders(orders);
                 setDebts(debtsData);
 
-                let { totalValue, totalQuantity, skuCount, productsWithoutCost } = stockSummary;
-
-                // Nếu giá trị tồn kho = 0 nhưng số lượng > 0 (vgvina_inventory chưa sync sau migration
-                // 2026-05-05) — admin sẽ tự sync 1 lần rồi đọc lại.
-                if (totalValue === 0 && totalQuantity > 0 && currentUser?.is_admin && !autoSyncTried) {
-                    setAutoSyncTried(true);
-                    try {
-                        await productService.syncInventory();
-                        const refreshed = await productService.getInventoryValueAtCost(selectedFacilityId || undefined);
-                        totalValue = refreshed.totalValue;
-                        totalQuantity = refreshed.totalQuantity;
-                        skuCount = refreshed.skuCount;
-                        productsWithoutCost = refreshed.productsWithoutCost;
-                    } catch (e) {
-                        console.warn('Auto-sync inventory failed:', e);
-                    }
-                }
+                const { totalValue, totalQuantity, skuCount, productsWithoutCost } = stockSummary;
 
                 setStockValue(totalValue);
                 setStockTotalQty(totalQuantity);
@@ -711,6 +667,7 @@ const Dashboard: React.FC = () => {
                 onConfirm={handleConfirmDelete}
                 title="Xác nhận Xóa Giao Dịch"
                 message={`Bạn có chắc chắn muốn xóa giao dịch "${itemToDelete?.code}" không? Hành động này không thể hoàn tác.`}
+                confirmText="Xác nhận Xóa"
             />
             <EditTransactionModal
                 isOpen={isEditModalOpen}

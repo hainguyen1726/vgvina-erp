@@ -1,6 +1,8 @@
 import { supabase } from '../supabaseClient';
 import { FinancialTransaction, TransactionType } from '../../types';
 import { debtService } from './debtService';
+import { accountService } from './accountService';
+import { fetchAllRows } from '../utils/supabasePagination';
 
 export const transactionService = {
     async revertDebtTransactions(partnerId: string, type: 'INCOME' | 'EXPENSE', amount: number) {
@@ -131,16 +133,29 @@ export const transactionService = {
         partnerType?: 'CUSTOMER' | 'SUPPLIER'
     ): Promise<FinancialTransaction[]> {
         let query = supabase.from('vgvina_financial_transactions')
-            .select(`
-                *,
-                partner:partner_id ( id, name, type ),
-                facility:facility_id ( name ),
-                category:category_id ( name ),
-                account:account_id ( name ),
-                assignees:vgvina_transaction_assignees (
-                    employee:employee_id ( id, full_name )
-                )
-            `)
+            .select(
+                employeeId
+                    ? `
+                        *,
+                        partner:partner_id ( id, name, type ),
+                        facility:facility_id ( name ),
+                        category:category_id ( name ),
+                        account:account_id ( name ),
+                        assignees:vgvina_transaction_assignees!inner (
+                            employee:employee_id ( id, full_name )
+                        )
+                    `
+                    : `
+                        *,
+                        partner:partner_id ( id, name, type ),
+                        facility:facility_id ( name ),
+                        category:category_id ( name ),
+                        account:account_id ( name ),
+                        assignees:vgvina_transaction_assignees (
+                            employee:employee_id ( id, full_name )
+                        )
+                    `
+            )
             .order('transaction_date', { ascending: false });
 
         if (type && type !== 'All') {
@@ -291,21 +306,11 @@ export const transactionService = {
             await supabase.from('vgvina_transaction_assignees').insert(assignees);
         }
 
-        // --- Update Cash Account Balance ---
-        const { data: account } = await supabase
-            .from('vgvina_accounts')
-            .select('balance')
-            .eq('id', payload.accountId)
-            .single();
-
-        if (account) {
-            const currentBalance = Number(account.balance) || 0;
-            const amt = Number(payload.amount) || 0;
-            const newBalance = payload.type === TransactionType.INCOME
-                ? currentBalance + amt
-                : currentBalance - amt;
-
-            await supabase.from('vgvina_accounts').update({ balance: newBalance }).eq('id', payload.accountId);
+        // --- Update Cash Account Balance atomically ---
+        const amt = Number(payload.amount) || 0;
+        if (payload.accountId && amt !== 0) {
+            const delta = payload.type === TransactionType.INCOME ? amt : -amt;
+            await accountService.adjustAccountBalance(payload.accountId, delta);
         }
 
         // 3. Auto-settle Debt if partnerId is provided
@@ -317,7 +322,7 @@ export const transactionService = {
     },
 
     async deleteTransaction(id: string) {
-        // 1. Fetch transaction to know amount, type, and accountId
+        // 1. Fetch transaction to know amount, type, partner_id and accountId
         const { data: transaction, error: fetchError } = await supabase
             .from('vgvina_financial_transactions')
             .select('amount, type, account_id, partner_id')
@@ -329,44 +334,26 @@ export const transactionService = {
             throw fetchError;
         }
 
-        // Revert detailed debt transactions if partner is associated
-        if (transaction && transaction.partner_id) {
-            await this.revertDebtTransactions(transaction.partner_id, transaction.type, transaction.amount);
-        }
-
-        // 2. Delete the main transaction
+        // 2. Delete assignees & main transaction first so failed delete never corrupts balances
+        await supabase.from('vgvina_transaction_assignees').delete().eq('transaction_id', id);
         const { error } = await supabase
             .from('vgvina_financial_transactions')
             .delete()
             .eq('id', id);
         if (error) throw error;
 
-        // 4. Reverse the main account balance
+        // 3. Reverse the main account balance atomically
         if (transaction && transaction.account_id) {
-            const { data: account, error: accountError } = await supabase
-                .from('vgvina_accounts')
-                .select('balance')
-                .eq('id', transaction.account_id)
-                .single();
+            const transactionAmount = Number(transaction.amount) || 0;
+            const reverseDelta = transaction.type === TransactionType.INCOME
+                ? -transactionAmount
+                : transactionAmount;
+            await accountService.adjustAccountBalance(transaction.account_id, reverseDelta);
+        }
 
-            if (!accountError && account) {
-                const currentBalance = Number(account.balance) || 0;
-                const transactionAmount = Number(transaction.amount) || 0;
-
-                // Reverse: Subtract if INCOME, add if EXPENSE
-                const newBalance = transaction.type === TransactionType.INCOME
-                    ? currentBalance - transactionAmount
-                    : currentBalance + transactionAmount;
-
-                const { error: balanceUpdateError } = await supabase
-                    .from('vgvina_accounts')
-                    .update({ balance: newBalance })
-                    .eq('id', transaction.account_id);
-
-                if (balanceUpdateError) {
-                    console.error("Error reversing account balance on deletion:", balanceUpdateError);
-                }
-            }
+        // 4. Reconcile partner debts if partner is associated
+        if (transaction && transaction.partner_id) {
+            await debtService.reconcilePartnerDebts(transaction.partner_id, 'Hệ thống');
         }
     },
 
@@ -412,51 +399,33 @@ export const transactionService = {
             }
         }
 
-        // 3. Update Account Balances
+        // 3. Update Account Balances atomically
         if (oldTxn && updatedTxn) {
             // Case A: Changed the account entirely
             if (oldTxn.account_id !== updatedTxn.account_id) {
-                // Completely reverse from old account
                 if (oldTxn.account_id) {
-                    const { data: oldAccount } = await supabase.from('vgvina_accounts').select('balance').eq('id', oldTxn.account_id).single();
-                    if (oldAccount) {
-                        const balance = Number(oldAccount.balance) || 0;
-                        const amt = Number(oldTxn.amount) || 0;
-                        const newOldBalance = oldTxn.type === TransactionType.INCOME ? balance - amt : balance + amt;
-                        await supabase.from('vgvina_accounts').update({ balance: newOldBalance }).eq('id', oldTxn.account_id);
-                    }
+                    const oldAmt = Number(oldTxn.amount) || 0;
+                    const oldReverseDelta = oldTxn.type === TransactionType.INCOME ? -oldAmt : oldAmt;
+                    await accountService.adjustAccountBalance(oldTxn.account_id, oldReverseDelta);
                 }
-                // Apply to new account
                 if (updatedTxn.account_id) {
-                    const { data: newAccount } = await supabase.from('vgvina_accounts').select('balance').eq('id', updatedTxn.account_id).single();
-                    if (newAccount) {
-                        const balance = Number(newAccount.balance) || 0;
-                        const amt = Number(updatedTxn.amount) || 0;
-                        const newNewBalance = updatedTxn.type === TransactionType.INCOME ? balance + amt : balance - amt;
-                        await supabase.from('vgvina_accounts').update({ balance: newNewBalance }).eq('id', updatedTxn.account_id);
-                    }
+                    const newAmt = Number(updatedTxn.amount) || 0;
+                    const newApplyDelta = updatedTxn.type === TransactionType.INCOME ? newAmt : -newAmt;
+                    await accountService.adjustAccountBalance(updatedTxn.account_id, newApplyDelta);
                 }
             }
             // Case B: Same account, amount might have changed
             else if (oldTxn.account_id && Number(oldTxn.amount) !== Number(updatedTxn.amount)) {
-                const { data: account } = await supabase.from('vgvina_accounts').select('balance').eq('id', oldTxn.account_id).single();
-                if (account) {
-                    const balance = Number(account.balance) || 0;
-                    const oldAmt = Number(oldTxn.amount) || 0;
-                    const newAmt = Number(updatedTxn.amount) || 0;
-                    const difference = newAmt - oldAmt;
-
-                    // If INCOME: increasing amount increases balance
-                    // If EXPENSE: increasing amount decreases balance
-                    const finalBalance = oldTxn.type === TransactionType.INCOME ? balance + difference : balance - difference;
-                    await supabase.from('vgvina_accounts').update({ balance: finalBalance }).eq('id', oldTxn.account_id);
-                }
+                const oldAmt = Number(oldTxn.amount) || 0;
+                const newAmt = Number(updatedTxn.amount) || 0;
+                const difference = newAmt - oldAmt;
+                const delta = oldTxn.type === TransactionType.INCOME ? difference : -difference;
+                await accountService.adjustAccountBalance(oldTxn.account_id, delta);
             }
 
             // Case C: Partner changed
             if (oldTxn.partner_id !== updatedTxn.partner_id) {
                 if (oldTxn.partner_id) {
-                    await this.revertDebtTransactions(oldTxn.partner_id, oldTxn.type, oldTxn.amount);
                     await debtService.reconcilePartnerDebts(oldTxn.partner_id, 'Hệ thống');
                 }
                 if (updatedTxn.partner_id) {
@@ -492,22 +461,31 @@ export const transactionService = {
         fromDate?: string;
         toDate?: string;
     }) {
-        let query = supabase.from('vgvina_financial_transactions').select('amount, type, partner_id');
+        const data = await fetchAllRows<any>((from, to) => {
+            let query = supabase
+                .from('vgvina_financial_transactions')
+                .select('amount, type, partner_id, account:account_id(name)')
+                .order('id', { ascending: true })
+                .range(from, to);
 
-        if (filters.partnerId) query = query.eq('partner_id', filters.partnerId);
-        if (filters.facilityId && filters.facilityId !== 'all') query = query.eq('facility_id', filters.facilityId);
-        if (filters.fromDate) query = query.gte('transaction_date', filters.fromDate);
-        if (filters.toDate) query = query.lte('transaction_date', filters.toDate);
+            if (filters.partnerId) query = query.eq('partner_id', filters.partnerId);
+            if (filters.facilityId && filters.facilityId !== 'all') query = query.eq('facility_id', filters.facilityId);
+            if (filters.fromDate) query = query.gte('transaction_date', filters.fromDate);
+            if (filters.toDate) query = query.lte('transaction_date', filters.toDate);
+            return query;
+        });
 
-        const { data, error } = await query;
-        if (error) throw error;
+        const realTxns = data.filter((t: any) => {
+            const accName = (t.account as any)?.name;
+            return accName !== 'TK KN' && accName !== 'TK Nợ NCC';
+        });
 
-        const income = data
+        const income = realTxns
             .filter(t => t.type === TransactionType.INCOME)
             .reduce((sum, t) => sum + Number(t.amount), 0);
 
-        const expense = data
-            .filter(t => t.type === TransactionType.EXPENSE && t.partner_id)
+        const expense = realTxns
+            .filter(t => t.type === TransactionType.EXPENSE)
             .reduce((sum, t) => sum + Number(t.amount), 0);
 
         return { income, expense };
@@ -520,20 +498,24 @@ export const transactionService = {
         const targetPartnerType = isKn ? 'CUSTOMER' : 'SUPPLIER';
         const finTxns = await this.getTransactions('All', undefined, undefined, undefined, undefined, undefined, undefined, targetPartnerType);
 
-        // 2. Fetch orders (Sales Orders for TK KN, Purchase Orders for TK Nợ NCC)
+        // 2. Fetch completed/delivered orders (Sales Orders for TK KN, Purchase Orders for TK Nợ NCC)
         let orderActivities: FinancialTransaction[] = [];
 
         if (isKn) {
-            const { data: salesData } = await supabase
-                .from('vgvina_sales_orders')
-                .select(`
-                    id, code, total_amount, order_date, notes,
-                    customer:customer_id ( name ),
-                    facility:facility_id ( name )
-                `)
-                .order('order_date', { ascending: false });
+            const salesData = await fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_sales_orders')
+                    .select(`
+                        id, code, total_amount, order_date, notes, customer_id,
+                        customer:customer_id ( name ),
+                        facility:facility_id ( name )
+                    `)
+                    .in('status', ['COMPLETED', 'DELIVERED'])
+                    .order('order_date', { ascending: false })
+                    .range(from, to)
+            );
 
-            (salesData || []).forEach((s: any) => {
+            salesData.forEach((s: any) => {
                 const amt = Number(s.total_amount) || 0;
                 if (amt <= 0) return;
                 orderActivities.push({
@@ -555,16 +537,20 @@ export const transactionService = {
                 });
             });
         } else {
-            const { data: purchaseData } = await supabase
-                .from('vgvina_purchase_orders')
-                .select(`
-                    id, code, total_amount, order_date, notes,
-                    supplier:supplier_id ( name ),
-                    facility:facility_id ( name )
-                `)
-                .order('order_date', { ascending: false });
+            const purchaseData = await fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_purchase_orders')
+                    .select(`
+                        id, code, total_amount, order_date, notes, supplier_id,
+                        supplier:supplier_id ( name ),
+                        facility:facility_id ( name )
+                    `)
+                    .in('status', ['COMPLETED', 'DELIVERED'])
+                    .order('order_date', { ascending: false })
+                    .range(from, to)
+            );
 
-            (purchaseData || []).forEach((p: any) => {
+            purchaseData.forEach((p: any) => {
                 const amt = Number(p.total_amount) || 0;
                 if (amt <= 0) return;
                 orderActivities.push({

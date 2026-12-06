@@ -3,6 +3,7 @@ import { supabase } from '../src/supabaseClient';
 import { userService } from '../src/services/userService';
 import { User } from '../types';
 import { useNotification } from '../contexts/NotificationContext';
+import { isHkdSite } from '../src/utils/tenant';
 
 const UserProfile: React.FC = () => {
     const { showNotification } = useNotification();
@@ -32,7 +33,7 @@ const UserProfile: React.FC = () => {
     const fetchCurrentUser = async () => {
         try {
             setLoading(true);
-            const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
+            const isHkd = isHkdSite();
             
             let email = null;
             let phone = null;

@@ -1,5 +1,6 @@
 import { supabase } from '../supabaseClient';
 import { Partner, PartnerType } from '../../types';
+import { fetchAllRows } from '../utils/supabasePagination';
 
 export const partnerService = {
     async getPartners(type?: PartnerType, facilityId?: string): Promise<Partner[]> {
@@ -34,12 +35,39 @@ export const partnerService = {
             throw error;
         }
 
-        // Calculate partner balances matching getPartnerStatement 100%
-        const [salesRes, purchaseRes, txnsRes, returnsRes] = await Promise.all([
-            supabase.from('vgvina_sales_orders').select('id, customer_id, total_amount, facility_id'),
-            supabase.from('vgvina_purchase_orders').select('id, supplier_id, total_amount, facility_id'),
-            supabase.from('vgvina_financial_transactions').select('partner_id, amount, type, account:account_id(name), facility_id'),
-            supabase.from('vgvina_return_vouchers').select('id, return_fee, discount, status, related_order_id, items:vgvina_return_voucher_items(quantity, price)')
+        // Calculate partner balances matching getPartnerStatement 100% (paginated + COMPLETED/DELIVERED only)
+        const [salesRows, purchaseRows, txnsRows, returnsRows] = await Promise.all([
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_sales_orders')
+                    .select('id, customer_id, total_amount, facility_id')
+                    .in('status', ['COMPLETED', 'DELIVERED'])
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            ),
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_purchase_orders')
+                    .select('id, supplier_id, total_amount, facility_id')
+                    .in('status', ['COMPLETED', 'DELIVERED'])
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            ),
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_financial_transactions')
+                    .select('partner_id, amount, type, account:account_id(name), facility_id')
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            ),
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_return_vouchers')
+                    .select('id, return_fee, discount, status, related_order_id, items:vgvina_return_voucher_items(quantity, price)')
+                    .in('status', ['COMPLETED', 'APPROVED'])
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            )
         ]);
 
         const totalsByPartner: Record<string, number> = {};
@@ -57,17 +85,17 @@ export const partnerService = {
         const partnerMap = new Map((data || []).map((p: any) => [p.id, p]));
 
         // A. Sales Orders (increases CUSTOMER debt)
-        (salesRes.data || []).forEach((s: any) => {
+        salesRows.forEach((s: any) => {
             addPartnerAmount(s.customer_id, s.facility_id, Number(s.total_amount) || 0);
         });
 
         // B. Purchase Orders (increases SUPPLIER debt)
-        (purchaseRes.data || []).forEach((p: any) => {
+        purchaseRows.forEach((p: any) => {
             addPartnerAmount(p.supplier_id, p.facility_id, Number(p.total_amount) || 0);
         });
 
         // C. Financial Transactions
-        (txnsRes.data || []).forEach((t: any) => {
+        txnsRows.forEach((t: any) => {
             if (!t.partner_id) return;
             const p = partnerMap.get(t.partner_id);
             if (!p) return;
@@ -91,10 +119,10 @@ export const partnerService = {
         });
 
         // D. Return Vouchers
-        const salesOrderMap = new Map((salesRes.data || []).map((s: any) => [s.id, s]));
-        const purchaseOrderMap = new Map((purchaseRes.data || []).map((p: any) => [p.id, p]));
+        const salesOrderMap = new Map(salesRows.map((s: any) => [s.id, s]));
+        const purchaseOrderMap = new Map(purchaseRows.map((p: any) => [p.id, p]));
 
-        (returnsRes.data || []).forEach((r: any) => {
+        returnsRows.forEach((r: any) => {
             if (r.status !== 'COMPLETED' && r.status !== 'APPROVED') return;
             const itemsTotal = (r.items || []).reduce((sum: number, item: any) => 
                 sum + Math.round(Number(item.quantity || 0) * Number(item.price || 0)), 0);
@@ -268,19 +296,36 @@ export const partnerService = {
         if (partnerError) throw partnerError;
         const partnerType = partnerData?.type;
 
-        // 1. Fetch Sales Orders (increase receivable)
+        // 1. Fetch Sales Orders (increase receivable, COMPLETED/DELIVERED only)
         let salesQuery = supabase
             .from('vgvina_sales_orders')
             .select('id, code, order_date, total_amount, notes')
-            .eq('customer_id', partnerId);
+            .eq('customer_id', partnerId)
+            .in('status', ['COMPLETED', 'DELIVERED']);
         if (facilityId) salesQuery = salesQuery.eq('facility_id', facilityId);
 
-        // 2. Fetch Purchase Orders (increase payable)
+        // 2. Fetch Purchase Orders (increase payable, COMPLETED/DELIVERED only)
         let purchaseQuery = supabase
             .from('vgvina_purchase_orders')
             .select('id, code, order_date, total_amount, notes')
-            .eq('supplier_id', partnerId);
+            .eq('supplier_id', partnerId)
+            .in('status', ['COMPLETED', 'DELIVERED']);
         if (facilityId) purchaseQuery = purchaseQuery.eq('facility_id', facilityId);
+
+        // 2b. Fetch ALL partner order IDs across all dates so cross-period returns are never dropped
+        let allSalesIdsQuery = supabase
+            .from('vgvina_sales_orders')
+            .select('id')
+            .eq('customer_id', partnerId)
+            .in('status', ['COMPLETED', 'DELIVERED']);
+        if (facilityId) allSalesIdsQuery = allSalesIdsQuery.eq('facility_id', facilityId);
+
+        let allPurchaseIdsQuery = supabase
+            .from('vgvina_purchase_orders')
+            .select('id')
+            .eq('supplier_id', partnerId)
+            .in('status', ['COMPLETED', 'DELIVERED']);
+        if (facilityId) allPurchaseIdsQuery = allPurchaseIdsQuery.eq('facility_id', facilityId);
 
         // 3. Fetch Financial Transactions (decrease debt)
         let txnQuery = supabase
@@ -295,7 +340,8 @@ export const partnerService = {
             .select(`
                 id, code, return_date, return_fee, discount, status, notes, handling_method, related_order_id,
                 items:vgvina_return_voucher_items ( quantity, price )
-            `);
+            `)
+            .in('status', ['COMPLETED', 'APPROVED']);
 
         // Apply date filters if provided
         if (fromDate) {
@@ -311,24 +357,28 @@ export const partnerService = {
             returnQuery = returnQuery.lte('return_date', toDate);
         }
 
-        const [sales, purchases, txns, returns] = await Promise.all([
+        const [sales, purchases, txns, returns, allSalesIdsRes, allPurchaseIdsRes] = await Promise.all([
             salesQuery,
             purchaseQuery,
             txnQuery,
-            returnQuery
+            returnQuery,
+            allSalesIdsQuery,
+            allPurchaseIdsQuery
         ]);
 
         if (sales.error) throw sales.error;
         if (purchases.error) throw purchases.error;
         if (txns.error) throw txns.error;
         if (returns.error) throw returns.error;
+        if (allSalesIdsRes.error) throw allSalesIdsRes.error;
+        if (allPurchaseIdsRes.error) throw allPurchaseIdsRes.error;
 
-        const salesOrderIds = (sales.data || []).map(s => s.id);
-        const purchaseOrderIds = (purchases.data || []).map(p => p.id);
+        const salesOrderIds = new Set((allSalesIdsRes.data || []).map(s => s.id));
+        const purchaseOrderIds = new Set((allPurchaseIdsRes.data || []).map(p => p.id));
 
-        // Filter returns that are related to this partner's sales or purchase orders
+        // Filter returns that are related to ANY of this partner's sales or purchase orders
         const partnerReturns = (returns.data || []).filter(r => 
-            salesOrderIds.includes(r.related_order_id) || purchaseOrderIds.includes(r.related_order_id)
+            salesOrderIds.has(r.related_order_id) || purchaseOrderIds.has(r.related_order_id)
         );
 
         const returnsActivities = partnerReturns
@@ -338,7 +388,7 @@ export const partnerService = {
                     sum + Math.round(Number(item.quantity || 0) * Number(item.price || 0)), 0);
                 const netTotal = itemsTotal - Number(r.return_fee || 0) - Number(r.discount || 0);
 
-                const isCustomerReturn = salesOrderIds.includes(r.related_order_id);
+                const isCustomerReturn = salesOrderIds.has(r.related_order_id);
 
                 return {
                     id: r.id,

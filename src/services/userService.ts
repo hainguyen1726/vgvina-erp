@@ -1,5 +1,6 @@
 import { supabase } from '../supabaseClient';
 import { User, EmployeeStatus } from '../../types';
+import { isHkdSite } from '../utils/tenant';
 
 export const userService = {
     async getUsers(): Promise<User[]> {
@@ -260,7 +261,7 @@ export const userService = {
         username: string;
     }): Promise<any> {
         console.log('[userService] Creating user:', userData);
-        const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
+        const isHkd = isHkdSite();
 
         // 1. Check if username already exists
         const exists = await this.checkUsernameExists(userData.username);
@@ -347,7 +348,7 @@ export const userService = {
         if (!email) {
             throw new Error('User does not have an email address to reset password.');
         }
-        const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
+        const isHkd = isHkdSite();
 
         if (isHkd) {
             const { data, error } = await supabase
@@ -386,7 +387,7 @@ export const userService = {
     },
 
     async verifyAndChangePassword(email: string, oldPassword: string, newPassword: string): Promise<void> {
-        const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
+        const isHkd = isHkdSite();
 
         if (isHkd) {
             const { data, error } = await supabase

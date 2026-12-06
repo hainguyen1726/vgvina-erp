@@ -1,3 +1,7 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
 /* Prevent Google Translate / Immersive Translate extension from corrupting Vietnamese text */
 .notranslate, [translate="no"] {
   -webkit-translate: no;
@@ -105,4 +109,3 @@ body {
     display: none !important;
   }
 }
-

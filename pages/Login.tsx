@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { supabase } from '../src/supabaseClient';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { isHkdSite } from '../src/utils/tenant';
 
 export default function Login() {
     const [identifier, setIdentifier] = useState(''); // username or email
@@ -9,7 +10,7 @@ export default function Login() {
     const [error, setError] = useState('');
     const navigate = useNavigate();
 
-    const isHkd = typeof window !== 'undefined' && window.location.hostname === 'hkd.vgvina.com';
+    const isHkd = isHkdSite();
 
     const handleLogin = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -137,9 +138,9 @@ export default function Login() {
 
                 <p className="text-center mt-6 text-gray-600">
                     Chưa có tài khoản?{' '}
-                    <a href="/#/register" className="text-blue-600 hover:underline font-semibold">
+                    <Link to="/register" className="text-blue-600 hover:underline font-semibold">
                         Đăng ký ngay
-                    </a>
+                    </Link>
                 </p>
             </div>
         </div>

@@ -1,5 +1,11 @@
 import { supabase } from '../supabaseClient';
 import { Product } from '../../types';
+import { fetchAllRows } from '../utils/supabasePagination';
+import {
+    computeInventorySummary,
+    computeProductSalesReport,
+    computeWeightedAverageCosts
+} from '../utils/inventoryReportCore';
 
 // After 2026-05-05 migration:
 //   vgvina_products = master (no facility_id, no quantity)
@@ -406,202 +412,153 @@ export const productService = {
     },
 
     async getProductSalesReport(startDate?: string, endDate?: string, facilityId?: string) {
-        let query = supabase
-            .from('vgvina_sales_order_items')
-            .select(`
-                quantity,
-                price,
-                product:product_id ( id, sku, name, unit, price, category:vgvina_product_categories(name) ),
-                order:order_id!inner ( order_date, facility_id, status )
-            `)
-            .in('order.status', ['COMPLETED', 'DELIVERED']);
+        const [salesItems, retItems, purchaseItems] = await Promise.all([
+            fetchAllRows<any>((from, to) => {
+                let query = supabase
+                    .from('vgvina_sales_order_items')
+                    .select(`
+                        quantity,
+                        price,
+                        product:product_id ( id, sku, name, unit, price, category:vgvina_product_categories(name) ),
+                        order:order_id!inner ( order_date, facility_id, status )
+                    `)
+                    .in('order.status', ['COMPLETED', 'DELIVERED'])
+                    .order('id', { ascending: true })
+                    .range(from, to);
 
-        let retQuery = supabase
-            .from('vgvina_return_voucher_items')
-            .select(`
-                quantity,
-                price,
-                product:product_id ( id, sku, name, unit, price, category:vgvina_product_categories(name) ),
-                voucher:return_id!inner ( return_date, related_order_id, status )
-            `)
-            .in('voucher.status', ['COMPLETED', 'APPROVED']);
+                if (startDate) query = query.gte('order.order_date', startDate);
+                if (endDate) query = query.lte('order.order_date', endDate);
+                if (facilityId) query = query.eq('order.facility_id', facilityId);
+                return query;
+            }),
+            fetchAllRows<any>((from, to) => {
+                let retQuery = supabase
+                    .from('vgvina_return_voucher_items')
+                    .select(`
+                        quantity,
+                        price,
+                        product:product_id ( id, sku, name, unit, price, category:vgvina_product_categories(name) ),
+                        voucher:return_id!inner ( return_date, related_order_id, status )
+                    `)
+                    .in('voucher.status', ['COMPLETED', 'APPROVED'])
+                    .order('id', { ascending: true })
+                    .range(from, to);
 
-        if (startDate) {
-            query = query.gte('order.order_date', startDate);
-            retQuery = retQuery.gte('voucher.return_date', startDate);
-        }
-        if (endDate) {
-            query = query.lte('order.order_date', endDate);
-            retQuery = retQuery.lte('voucher.return_date', endDate);
-        }
-        if (facilityId) {
-            query = query.eq('order.facility_id', facilityId);
-        }
+                if (startDate) retQuery = retQuery.gte('voucher.return_date', startDate);
+                if (endDate) retQuery = retQuery.lte('voucher.return_date', endDate);
+                return retQuery;
+            }),
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_purchase_order_items')
+                    .select('product_id, quantity, price, order:order_id ( status )')
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            )
+        ]);
 
-        const [salesRes, retRes] = await Promise.all([query, retQuery]);
-        if (salesRes.error) throw salesRes.error;
-        if (retRes.error) throw retRes.error;
+        const avgCostMap = computeWeightedAverageCosts(purchaseItems);
 
-        const reportMap: Record<string, any> = {};
-        const ensureItem = (p: any) => {
-            if (!reportMap[p.id]) {
-                reportMap[p.id] = {
-                    productId: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    category: p.category?.name || 'Chưa phân loại',
-                    unit: p.unit,
-                    totalQty: 0,
-                    totalRevenue: 0,
-                    totalCost: 0,
-                    returnQty: 0,
-                    returnVal: 0
-                };
-            }
-        };
-
-        salesRes.data?.forEach((item: any) => {
-            const p = item.product;
-            if (!p) return;
-            ensureItem(p);
-            reportMap[p.id].totalQty += item.quantity;
-            reportMap[p.id].totalRevenue += Math.round(item.quantity * item.price);
-            reportMap[p.id].totalCost += (item.quantity * (p.price || 0));
-        });
-
-        let orderFacilityMap = new Map();
-        if (facilityId && retRes.data?.length) {
-            const orderIds = Array.from(new Set(retRes.data.map((r: any) => r.voucher?.related_order_id).filter(Boolean)));
+        const orderFacilityMap = new Map<string, { facility_id?: string; isPurchase?: boolean }>();
+        if (retItems.length > 0) {
+            const orderIds = Array.from(new Set(retItems.map((r: any) => r.voucher?.related_order_id).filter(Boolean)));
             if (orderIds.length > 0) {
-                const { data: salesOrders } = await supabase.from('vgvina_sales_orders').select('id, facility_id').in('id', orderIds);
-                salesOrders?.forEach(so => orderFacilityMap.set(so.id, so.facility_id));
+                const [{ data: salesOrders }, { data: purchaseOrders }] = await Promise.all([
+                    supabase.from('vgvina_sales_orders').select('id, facility_id').in('id', orderIds),
+                    supabase.from('vgvina_purchase_orders').select('id, facility_id').in('id', orderIds)
+                ]);
+                salesOrders?.forEach(so => orderFacilityMap.set(so.id, { facility_id: so.facility_id, isPurchase: false }));
+                purchaseOrders?.forEach(po => {
+                    if (!orderFacilityMap.has(po.id)) {
+                        orderFacilityMap.set(po.id, { facility_id: po.facility_id, isPurchase: true });
+                    }
+                });
             }
         }
 
-        retRes.data?.forEach((item: any) => {
-            const p = item.product;
-            if (!p) return;
-            const itemFacilityId = orderFacilityMap.get(item.voucher?.related_order_id);
-            if (facilityId && itemFacilityId !== facilityId) return;
-
-            ensureItem(p);
-            reportMap[p.id].returnQty += item.quantity;
-            reportMap[p.id].returnVal += Math.round(item.quantity * item.price);
+        return computeProductSalesReport({
+            salesItems,
+            returnItems: retItems,
+            avgCostMap,
+            facilityId,
+            orderFacilityMap
         });
-
-        return Object.values(reportMap).map((item: any) => ({
-            ...item,
-            netRevenue: item.totalRevenue - item.returnVal,
-            profit: (item.totalRevenue - item.returnVal) - item.totalCost
-        }));
     },
 
     async getInventorySummaryReport(startDate?: string, endDate?: string, facilityId?: string) {
         const products = await this.getProducts(facilityId);
 
-        const [sales, purchases, transfers, scrapping, returns] = await Promise.all([
-            supabase.from('vgvina_sales_order_items').select('product_id, quantity, order:order_id!inner(order_date, facility_id, status)').in('order.status', ['COMPLETED', 'DELIVERED']),
-            supabase.from('vgvina_purchase_order_items').select('product_id, quantity, order:order_id!inner(order_date, facility_id, status)').in('order.status', ['COMPLETED', 'DELIVERED']),
-            supabase.from('vgvina_internal_transfer_items').select('product_id, quantity, transfer:transfer_id!inner(transfer_date, from_facility_id, to_facility_id, status)').in('transfer.status', ['PENDING', 'COMPLETED']),
-            supabase.from('vgvina_scrapping_voucher_items').select('product_id, quantity, voucher:scrapping_id!inner(scrapping_date, facility_id, status)').in('voucher.status', ['COMPLETED', 'APPROVED']),
-            supabase.from('vgvina_return_voucher_items').select('product_id, quantity, voucher:return_id!inner(return_date, related_order_id, status)').in('voucher.status', ['COMPLETED', 'APPROVED'])
+        const [salesItems, purchaseItems, transferItems, scrappingItems, returnItems] = await Promise.all([
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_sales_order_items')
+                    .select('product_id, quantity, order:order_id!inner(order_date, facility_id, status)')
+                    .in('order.status', ['COMPLETED', 'DELIVERED'])
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            ),
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_purchase_order_items')
+                    .select('product_id, quantity, order:order_id!inner(order_date, facility_id, status)')
+                    .in('order.status', ['COMPLETED', 'DELIVERED'])
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            ),
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_internal_transfer_items')
+                    .select('product_id, quantity, transfer:transfer_id!inner(transfer_date, from_facility_id, to_facility_id, status)')
+                    .in('transfer.status', ['PENDING', 'COMPLETED'])
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            ),
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_scrapping_voucher_items')
+                    .select('product_id, quantity, voucher:scrapping_id!inner(scrapping_date, facility_id, status)')
+                    .in('voucher.status', ['COMPLETED', 'APPROVED'])
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            ),
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('vgvina_return_voucher_items')
+                    .select('product_id, quantity, voucher:return_id!inner(return_date, related_order_id, status)')
+                    .in('voucher.status', ['COMPLETED', 'APPROVED'])
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            )
         ]);
 
-        const startTS = startDate ? new Date(startDate).getTime() : 0;
-        const endTS = endDate ? new Date(endDate + 'T23:59:59.999Z').getTime() : Infinity;
-
-        // Returns facility map (try sales then purchase)
-        let returnFacilityMap = new Map<string, string>();
-        if (returns.data?.length) {
-            const orderIds = Array.from(new Set(returns.data.map((r: any) => r.voucher?.related_order_id).filter(Boolean)));
+        const returnOrderMap = new Map<string, { facilityId: string; isPurchase: boolean }>();
+        if (returnItems.length > 0) {
+            const orderIds = Array.from(new Set(returnItems.map((r: any) => r.voucher?.related_order_id).filter(Boolean)));
             if (orderIds.length > 0) {
                 const [{ data: so }, { data: po }] = await Promise.all([
                     supabase.from('vgvina_sales_orders').select('id, facility_id').in('id', orderIds),
                     supabase.from('vgvina_purchase_orders').select('id, facility_id').in('id', orderIds),
                 ]);
-                so?.forEach((o: any) => returnFacilityMap.set(o.id, String(o.facility_id)));
-                po?.forEach((o: any) => { if (!returnFacilityMap.has(o.id)) returnFacilityMap.set(o.id, String(o.facility_id)); });
+                so?.forEach((o: any) => returnOrderMap.set(o.id, { facilityId: String(o.facility_id), isPurchase: false }));
+                po?.forEach((o: any) => {
+                    if (!returnOrderMap.has(o.id)) {
+                        returnOrderMap.set(o.id, { facilityId: String(o.facility_id), isPurchase: true });
+                    }
+                });
             }
         }
 
-        return products.map(p => {
-            let beginning = 0;
-            let qtyIn = 0;
-            let qtyOut = 0;
-
-            const inFacility = (fid: any) => !facilityId || fid === facilityId;
-
-            sales.data?.forEach(s => {
-                if (s.product_id !== p.id) return;
-                const fid = (s.order as any).facility_id;
-                if (!inFacility(fid)) return;
-                const ts = new Date((s.order as any).order_date).getTime();
-                if (ts < startTS) beginning -= s.quantity;
-                else if (ts <= endTS) qtyOut += s.quantity;
-            });
-
-            purchases.data?.forEach(pu => {
-                if (pu.product_id !== p.id) return;
-                const fid = (pu.order as any).facility_id;
-                if (!inFacility(fid)) return;
-                const ts = new Date((pu.order as any).order_date).getTime();
-                if (ts < startTS) beginning += pu.quantity;
-                else if (ts <= endTS) qtyIn += pu.quantity;
-            });
-
-            transfers.data?.forEach(t => {
-                if (t.product_id !== p.id) return;
-                const fromId = (t.transfer as any).from_facility_id;
-                const toId = (t.transfer as any).to_facility_id;
-                const status = (t.transfer as any).status;
-                const ts = new Date((t.transfer as any).transfer_date).getTime();
-
-                // Ghi nhận Xuất đi (fromId): khi PENDING hoặc COMPLETED
-                if (inFacility(fromId) && (status === 'PENDING' || status === 'COMPLETED')) {
-                    if (ts < startTS) beginning -= t.quantity;
-                    else if (ts <= endTS) qtyOut += t.quantity;
-                }
-                // Ghi nhận Nhập đến (toId): CHỈ khi COMPLETED
-                if (inFacility(toId) && status === 'COMPLETED') {
-                    if (ts < startTS) beginning += t.quantity;
-                    else if (ts <= endTS) qtyIn += t.quantity;
-                }
-            });
-
-            scrapping.data?.forEach(sc => {
-                if (sc.product_id !== p.id) return;
-                const fid = (sc.voucher as any).facility_id;
-                if (!inFacility(fid)) return;
-                const ts = new Date((sc.voucher as any).scrapping_date).getTime();
-                if (ts < startTS) beginning -= sc.quantity;
-                else if (ts <= endTS) qtyOut += sc.quantity;
-            });
-
-            returns.data?.forEach(r => {
-                if (r.product_id !== p.id) return;
-                const fid = returnFacilityMap.get((r.voucher as any).related_order_id);
-                if (!inFacility(fid)) return;
-                const ts = new Date((r.voucher as any).return_date).getTime();
-                if (ts < startTS) beginning += r.quantity;
-                else if (ts <= endTS) qtyIn += r.quantity;
-            });
-
-            beginning = round4(beginning);
-            qtyIn = round4(qtyIn);
-            qtyOut = round4(qtyOut);
-            const ending = round4(beginning + qtyIn - qtyOut);
-
-            return {
-                ...p,
-                beginning,
-                beginningValue: beginning * (p.price || 0),
-                qtyIn,
-                inValue: qtyIn * (p.price || 0),
-                qtyOut,
-                outValue: qtyOut * (p.price || 0),
-                ending,
-                endValue: ending * (p.price || 0)
-            };
+        return computeInventorySummary({
+            products,
+            salesItems,
+            purchaseItems,
+            transferItems,
+            scrappingItems,
+            returnItems,
+            returnOrderMap,
+            startDate,
+            endDate,
+            facilityId
         });
     },
 
@@ -662,19 +619,18 @@ export const productService = {
     }> {
         const products = await this.getProducts(facilityId);
 
-        // Lấy toàn bộ purchase order items (cross-facility) để xây bản đồ giá vốn trung bình theo product_id.
-        // Cost là thuộc tính của sản phẩm (lịch sử mua), không phụ thuộc kho hiện tại.
-        const { data: purchaseItems, error } = await supabase
-            .from('vgvina_purchase_order_items')
-            .select('product_id, quantity, price, order:order_id ( status )');
-        if (error) {
-            console.error('Error fetching purchase items for cost calc:', error);
-            throw error;
-        }
+        // Lấy toàn bộ purchase order items (COMPLETED/DELIVERED) để xây bản đồ giá vốn trung bình theo product_id.
+        const purchaseItems = await fetchAllRows<any>((from, to) =>
+            supabase
+                .from('vgvina_purchase_order_items')
+                .select('product_id, quantity, price, order:order_id ( status )')
+                .order('id', { ascending: true })
+                .range(from, to)
+        );
 
         const costAcc = new Map<string, { qty: number; value: number }>();
-        for (const it of (purchaseItems || []) as any[]) {
-            if (it.order?.status === 'CANCELLED') continue;
+        for (const it of purchaseItems) {
+            if (it.order?.status !== 'COMPLETED' && it.order?.status !== 'DELIVERED') continue;
             const qty = Number(it.quantity) || 0;
             const price = Number(it.price) || 0;
             if (qty <= 0) continue;
