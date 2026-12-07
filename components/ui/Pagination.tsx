@@ -50,20 +50,22 @@ const Pagination: React.FC<PaginationProps> = ({
     pageNumbers.push(i);
   }
 
-  const startItem = (currentPage - 1) * itemsPerPage + 1;
-  const endItem = Math.min(currentPage * itemsPerPage, totalItems);
+  const safeTotalPages = Math.max(1, totalPages);
+  const startItem = totalItems === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1;
+  const endItem = totalItems === 0 ? 0 : Math.min(currentPage * itemsPerPage, totalItems);
 
   return (
-    <div className="flex flex-col sm:flex-row items-center sm:justify-between gap-4 mt-4 px-1">
-      <div className="hidden sm:flex items-center space-x-2">
-        <span className="text-sm text-gray-700">
-          Hiển thị {startItem}-{endItem} trên {totalItems}
+    <div className="flex flex-col sm:flex-row items-center sm:justify-between gap-3 mt-4 px-1">
+      <div className="flex items-center justify-between sm:justify-start w-full sm:w-auto gap-2">
+        <span className="text-xs sm:text-sm text-gray-700">
+          {totalItems === 0 ? '0 kết quả' : `Hiển thị ${startItem}-${endItem} trên ${totalItems}`}
         </span>
         <select
           value={itemsPerPage}
           onChange={(e) => onItemsPerPageChange(Number(e.target.value))}
-          className="px-2 py-1 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-1 focus:ring-[#0066cc]"
+          className="px-2 py-1 border border-gray-300 rounded-md text-xs sm:text-sm bg-white focus:outline-none focus:ring-1 focus:ring-[#0066cc]"
         >
+          <option value="8">8 / trang</option>
           <option value="10">10 / trang</option>
           <option value="30">30 / trang</option>
           <option value="50">50 / trang</option>
@@ -77,8 +79,8 @@ const Pagination: React.FC<PaginationProps> = ({
         <ul className="inline-flex items-center -space-x-px">
           <li>
             <button
-              onClick={() => onPageChange(currentPage - 1)}
-              disabled={currentPage === 1}
+              onClick={() => onPageChange(Math.max(1, currentPage - 1))}
+              disabled={totalItems === 0 || currentPage <= 1}
               className={`py-2 ml-0 leading-tight text-gray-500 bg-white border border-gray-300 rounded-l-lg hover:bg-gray-100 hover:text-gray-700 disabled:opacity-50 disabled:cursor-not-allowed ${
                 prevButtonContent ? 'px-2.5' : 'px-3'
               }`}
@@ -120,8 +122,8 @@ const Pagination: React.FC<PaginationProps> = ({
           )}
           <li>
             <button
-              onClick={() => onPageChange(currentPage + 1)}
-              disabled={currentPage === totalPages}
+              onClick={() => onPageChange(Math.min(safeTotalPages, currentPage + 1))}
+              disabled={totalItems === 0 || totalPages <= 1 || currentPage >= totalPages}
               className={`py-2 leading-tight text-gray-500 bg-white border border-gray-300 rounded-r-lg hover:bg-gray-100 hover:text-gray-700 disabled:opacity-50 disabled:cursor-not-allowed ${
                 nextButtonContent ? 'px-2.5' : 'px-3'
               }`}

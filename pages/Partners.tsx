@@ -9,6 +9,7 @@ import { Page, Partner, PartnerType } from '../types';
 import { partnerService } from '../src/services/partnerService';
 import { excelUtils } from '../src/utils/excelUtils';
 import { DoiTacIcon, PlusIcon, ExportIcon, EditIcon, DeleteIcon, ArrowUpIcon, ChevronDownIcon, ArrowsUpDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
+import { isManagerUser } from '../src/utils/rbac';
 import { useBranch } from '../contexts/BranchContext';
 import { supabase } from '../src/supabaseClient';
 import { userService } from '../src/services/userService';
@@ -127,7 +128,7 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, onTransferClic
             </div>
           )}
         </div>
-        <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+        <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
           <button onClick={handleExport} className="flex items-center sm:gap-1.5 p-2.5 sm:px-4 sm:py-2 text-sm font-medium bg-green-100 text-green-700 border border-green-200 rounded-lg hover:bg-green-200">
             <ExportIcon className="w-4 h-4" />
             <span className="hidden sm:inline">Xuất file</span>
@@ -344,14 +345,14 @@ const Partners: React.FC = () => {
 
   useEffect(() => {
     fetchPartners();
-  }, [selectedFacilityId]);
+  }, [selectedFacilityId, currentUser]);
 
   const fetchPartners = async () => {
     try {
       setLoading(true);
-      // If user is not admin and selectedFacilityId is null, they should see nothing (isolation)
+      // If user is not manager/admin and selectedFacilityId is null, they should see nothing (isolation)
       const facilityFilter = selectedFacilityId === null
-        ? (currentUser?.is_admin ? undefined : '00000000-0000-0000-0000-000000000000')
+        ? (isManagerUser(currentUser) ? undefined : '00000000-0000-0000-0000-000000000000')
         : selectedFacilityId;
 
       const data = await partnerService.getPartners(
@@ -361,6 +362,7 @@ const Partners: React.FC = () => {
       setPartners(data);
     } catch (error) {
       console.error("Failed to fetch partners", error);
+      showNotification('Không thể tải danh sách đối tác.', 'error');
     } finally {
       setLoading(false);
     }
@@ -714,7 +716,7 @@ const Partners: React.FC = () => {
 
   return (
     <>
-      <FilterBar onSearch={setSearchTerm} onTimeFilterChange={() => { }} pageTitle={Page.DoiTac} />
+      <FilterBar onSearch={setSearchTerm} hideTimeFilter pageTitle={Page.DoiTac} />
 
       {/* Mobile Summary Cards */}
       <div className="md:hidden grid grid-cols-2 gap-4 mb-4">
@@ -779,13 +781,27 @@ const Partners: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {paginatedPartners.map((partner) => (
-                <tr key={partner.id} className="bg-white border-b hover:bg-gray-50 cursor-pointer" onClick={() => setModalItem(partner)}>
-                  {allColumns.filter(c => visibleColumns.includes(c.key)).map(col => (
-                    <td key={col.key} className="px-6 py-4">{renderCell(partner, col.key)}</td>
-                  ))}
+              {loading ? (
+                <tr>
+                  <td colSpan={visibleColumns.length || 1} className="px-6 py-8 text-center text-gray-500">
+                    Đang tải danh sách đối tác...
+                  </td>
                 </tr>
-              ))}
+              ) : paginatedPartners.length === 0 ? (
+                <tr>
+                  <td colSpan={visibleColumns.length || 1} className="px-6 py-8 text-center text-gray-500">
+                    Không có đối tác nào phù hợp với bộ lọc.
+                  </td>
+                </tr>
+              ) : (
+                paginatedPartners.map((partner) => (
+                  <tr key={partner.id} className="bg-white border-b hover:bg-gray-50 cursor-pointer" onClick={() => setModalItem(partner)}>
+                    {allColumns.filter(c => visibleColumns.includes(c.key)).map(col => (
+                      <td key={col.key} className="px-6 py-4">{renderCell(partner, col.key)}</td>
+                    ))}
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -803,29 +819,43 @@ const Partners: React.FC = () => {
 
       {/* Mobile Card List */}
       <div className="md:hidden mt-4 space-y-3">
-        {paginatedPartners.map((partner) => (
-          <div
-            key={partner.id}
-            className="bg-white p-4 rounded-lg shadow-sm cursor-pointer hover:bg-gray-50 transition-colors"
-            onClick={() => setModalItem(partner)}
-          >
-            <div className="flex justify-between items-start">
-              <div>
-                <p className="font-semibold text-gray-800">{partner.name}</p>
-                <p className={`text-xs mt-1 ${partner.type === PartnerType.CUSTOMER ? 'text-blue-600' : 'text-indigo-600'}`}>
-                  {partner.type === PartnerType.CUSTOMER ? 'Khách hàng' : 'Nhà cung cấp'}
-                </p>
-              </div>
-              <div className="text-right text-sm flex-shrink-0 ml-2">
-                <p className="text-gray-600">{partner.phone}</p>
-                <p className={`font-bold mt-1 ${((partner.balance || 0) > 0) ? 'text-red-600' : (partner.balance || 0) < 0 ? 'text-green-600' : 'text-gray-900'}`}>
-                  {new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(partner.balance || 0)}
-                </p>
-                <p className="text-xs text-gray-400 mt-1 truncate">{partner.assigned_user}</p>
-              </div>
-            </div>
+        {loading ? (
+          <div className="bg-white p-6 rounded-lg shadow-sm text-center text-sm text-gray-500">
+            Đang tải danh sách đối tác...
           </div>
-        ))}
+        ) : paginatedPartners.length === 0 ? (
+          <div className="bg-white p-6 rounded-lg shadow-sm text-center text-sm text-gray-500">
+            Không có đối tác nào phù hợp với bộ lọc.
+          </div>
+        ) : (
+          paginatedPartners.map((partner) => {
+            const assignedUserName =
+              allUsersList.find(u => String(u.id) === String(partner.assigned_user_id))?.full_name || 'Chưa gán';
+            return (
+              <div
+                key={partner.id}
+                className="bg-white p-4 rounded-lg shadow-sm cursor-pointer hover:bg-gray-50 transition-colors"
+                onClick={() => setModalItem(partner)}
+              >
+                <div className="flex justify-between items-start gap-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-gray-800 break-words">{partner.name}</p>
+                    <p className={`text-xs mt-1 ${partner.type === PartnerType.CUSTOMER ? 'text-blue-600' : 'text-indigo-600'}`}>
+                      {partner.type === PartnerType.CUSTOMER ? 'Khách hàng' : 'Nhà cung cấp'}
+                    </p>
+                  </div>
+                  <div className="text-right text-sm flex-shrink-0 ml-2">
+                    <p className="text-gray-600">{partner.phone}</p>
+                    <p className={`font-bold mt-1 ${((partner.balance || 0) > 0) ? 'text-red-600' : (partner.balance || 0) < 0 ? 'text-green-600' : 'text-gray-900'}`}>
+                      {new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(partner.balance || 0)}
+                    </p>
+                    <p className="text-xs text-gray-400 mt-1 truncate max-w-[140px]">{assignedUserName}</p>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
       </div>
 
       {/* Mobile Pagination */}

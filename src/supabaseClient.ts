@@ -9,15 +9,20 @@ const hkdMode = isHkdSite();
 const currentSchema = hkdMode ? 'hkd' : 'public';
 
 const customFetch: typeof fetch = (input, init) => {
+  const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+  const cacheMode: RequestCache | undefined =
+    init?.cache ?? ((method === 'GET' || method === 'HEAD') ? 'no-store' : undefined);
+  const nextInit: RequestInit = cacheMode ? { ...init, cache: cacheMode } : { ...init };
+
   if (hkdMode && typeof window !== 'undefined') {
     const token = window.localStorage?.getItem('hkd_session_token');
     if (token) {
-      const headers = new Headers(init?.headers || {});
+      const headers = new Headers(nextInit.headers || {});
       headers.set('x-hkd-token', token);
-      return fetch(input, { ...init, headers });
+      return fetch(input, { ...nextInit, headers });
     }
   }
-  return fetch(input, init);
+  return fetch(input, nextInit);
 };
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {

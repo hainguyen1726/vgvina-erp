@@ -66,7 +66,7 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
       setLoadingResources(true);
       const [accs, pts, cats, usrs, facs] = await Promise.all([
         accountService.getAccounts(),
-        partnerService.getPartners(),
+        partnerService.getPartners(undefined, undefined, { includeBalances: false }),
         categoryService.getTransactionCategories(),
         userService.getUsers(),
         facilityService.getFacilities(),

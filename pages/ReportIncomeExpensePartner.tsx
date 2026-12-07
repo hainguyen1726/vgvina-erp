@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import FilterBar from '../components/ui/FilterBar';
 import { FinancialTransaction, TransactionType } from '../types';
 import { ExportIcon, ColumnOptionsIcon, ChevronLeftIcon, CalendarIcon, ChevronDownIcon, EditIcon, DeleteIcon, ArrowUpIcon, ArrowsUpDownIcon, ChevronRightIcon } from '../components/icons/Icons';
@@ -199,12 +200,12 @@ const ReportIncomeExpensePartner: React.FC = () => {
   const fetchData = async () => {
     try {
       setLoading(true);
-      const employeeIdFilter = !isManagerUser(currentUser) ? currentUser?.id : undefined;
+      const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'finance');
       const [transactionsData, accountsData] = await Promise.all([
         transactionService.getTransactions('All', undefined, undefined, employeeIdFilter),
         accountService.getAccounts()
       ]);
-      const cashOnlyTxns = transactionsData.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
+      const cashOnlyTxns = transactionsData.filter(t => !isVirtualDebtTransaction(t));
       setTransactions(cashOnlyTxns);
       setAdminAccounts(accountsData);
     } catch (error) {

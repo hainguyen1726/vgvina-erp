@@ -233,11 +233,16 @@ const AdminHistory: React.FC = () => {
                     <label className="text-sm font-medium text-gray-700">Người dùng</label>
                     <select name="user" value={filters.user} onChange={handleFilterChange} className="w-full p-2 text-sm border border-gray-300 rounded-md">
                         <option value="all">Tất cả người dùng</option>
-                        {usersList.map(u => u.email && (
-                            <option key={u.id} value={u.id}>
-                                {u.full_name ? `${u.full_name} (${u.email})` : u.email}
-                            </option>
-                        ))}
+                        {usersList.map(u => {
+                            const label = u.full_name
+                                ? (u.email || u.username ? `${u.full_name} (${u.email || u.username})` : u.full_name)
+                                : (u.email || u.username || `User #${u.id}`);
+                            return (
+                                <option key={u.id} value={u.id}>
+                                    {label}
+                                </option>
+                            );
+                        })}
                     </select>
                 </div>
                 <div className="space-y-1">
@@ -251,21 +256,27 @@ const AdminHistory: React.FC = () => {
                     <label className="text-sm font-medium text-gray-700">Hành động</label>
                     <select name="action" value={filters.action} onChange={handleFilterChange} className="w-full p-2 text-sm border border-gray-300 rounded-md">
                         <option value="all">Tất cả</option>
+                        <option value="CREATE">Tạo mới</option>
                         <option value="UPDATE">Cập nhật</option>
                         <option value="DELETE">Xóa</option>
                     </select>
                 </div>
                 <div className="space-y-1">
                     <label className="text-sm font-medium text-gray-700">Thời gian</label>
-                    <div className="flex gap-2">
+                    <div className="flex flex-col sm:flex-row gap-2">
                         <input type="date" name="dateFrom" value={filters.dateFrom} onChange={handleFilterChange} className="w-full p-2 text-sm border border-gray-300 rounded-md" />
                         <input type="date" name="dateTo" value={filters.dateTo} onChange={handleFilterChange} className="w-full p-2 text-sm border border-gray-300 rounded-md" />
                     </div>
                 </div>
             </div>
 
-            <div className="flex justify-between items-center mb-4">
-                <span className="text-sm text-gray-600">{filteredLogs.length} kết quả</span>
+            <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+                <span className="text-sm text-gray-600">
+                    {filteredLogs.length} kết quả
+                    {!filters.dateFrom && !filters.dateTo && filters.objectType === 'all' && filters.user === 'all' && filteredLogs.length >= 500
+                        ? ' (500 thao tác gần nhất — chọn khoảng ngày hoặc đối tượng để tra cứu sâu hơn)'
+                        : ''}
+                </span>
                 <button className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-white bg-green-600 border-transparent rounded-md shadow-sm hover:bg-green-700">
                     <ExportIcon /> <span className="hidden sm:inline">Xuất Excel</span>
                 </button>

@@ -42,7 +42,7 @@ export const accountService = {
         if (updateError) throw updateError;
     },
 
-    async getAccounts(): Promise<AdminAccount[]> {
+    async getAccounts(options?: { includeFlowTotals?: boolean }): Promise<AdminAccount[]> {
         const { data: accountsData, error } = await supabase
             .from('vgvina_accounts')
             .select('*');
@@ -52,7 +52,26 @@ export const accountService = {
             throw error;
         }
 
-        // Fetch all transaction totals via pagination to avoid PostgREST 1,000-row truncation
+        if (!options?.includeFlowTotals) {
+            return (accountsData || []).map((item: any) => {
+                const bal = Number(item.balance || 0);
+                return {
+                    id: item.id,
+                    name: item.name,
+                    balance: bal,
+                    initial_balance: item.initial_balance !== undefined && item.initial_balance !== null
+                        ? Number(item.initial_balance)
+                        : bal,
+                    type: item.type === 'CASH' ? 'Tiền mặt' : (item.type === 'CREDIT' ? 'Thẻ tín dụng' : 'Ngân hàng'),
+                    notes: item.details,
+                    bank_name: item.bank_name,
+                    account_number: item.account_number,
+                    account_holder: item.account_holder
+                };
+            });
+        }
+
+        // Fetch all transaction totals via pagination only when explicit flow totals are needed
         const txns = await fetchAllRows<any>((from, to) =>
             supabase
                 .from('vgvina_financial_transactions')

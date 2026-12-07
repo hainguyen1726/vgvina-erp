@@ -4,7 +4,7 @@ import { supabase } from '../src/supabaseClient';
 import { userService } from '../src/services/userService';
 import { User } from '../types';
 import { isHkdSite } from '../src/utils/tenant';
-import { hasPermission } from '../src/utils/rbac';
+import { hasPermission, isAdminUser, isManagerUser } from '../src/utils/rbac';
 import { selectBestMatchedUser } from '../src/utils/orderAndAuthCore';
 
 interface CurrentUser {
@@ -168,8 +168,22 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }
 
       if (matchedUser) {
-        const isAdmin = matchedUser.role_details?.is_admin === true ||
-          ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo'].includes(matchedUser.role);
+        const roleName = matchedUser.role_details?.display_name ||
+          matchedUser.role_details?.name ||
+          matchedUser.role ||
+          'User';
+
+        const isAdmin = isAdminUser({
+          is_admin: matchedUser.role_details?.is_admin === true,
+          role: roleName,
+          legacy_role: matchedUser.role,
+        });
+
+        const canSeeAllBranches = isManagerUser({
+          is_admin: isAdmin,
+          role: roleName,
+          legacy_role: matchedUser.role,
+        });
 
         const rawFacilities = (matchedUser.facilities as any[]) || [];
         const assignedFacilities = rawFacilities
@@ -182,13 +196,8 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           .sort((a, b) => Number(b.is_primary) - Number(a.is_primary));
 
         const primaryFacility = assignedFacilities.find(f => f.is_primary) || assignedFacilities[0];
-        const facilityName = primaryFacility?.name || (isAdmin ? 'Tất cả chi nhánh' : 'Chưa gán');
+        const facilityName = primaryFacility?.name || (canSeeAllBranches ? 'Tất cả chi nhánh' : 'Chưa gán');
         const facilityId = primaryFacility?.id;
-
-        const roleName = matchedUser.role_details?.display_name ||
-          matchedUser.role_details?.name ||
-          matchedUser.role ||
-          'User';
 
         setCurrentUser({
           id: Number(matchedUser.id),
@@ -211,7 +220,7 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           })).filter((p: any) => p.module && p.action) || []
         });
 
-        if (!isAdmin && facilityId) {
+        if (!canSeeAllBranches && facilityId) {
           setSelectedBranch(facilityName);
           setSelectedFacilityId(facilityId);
         }
@@ -231,8 +240,8 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const availableBranches = useMemo(() => {
     if (!currentUser || loading) return ['Tất cả chi nhánh'];
 
-    // Check is_admin OR role
-    const canSeeAll = currentUser.is_admin || allAccessRoles.includes(currentUser.role);
+    // Check manager/admin multi-branch access
+    const canSeeAll = isManagerUser(currentUser) || allAccessRoles.includes(currentUser.role);
     const branchNames = facilities.map(f => f.name);
 
     if (canSeeAll) {
@@ -260,8 +269,9 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   // Sync selectedFacilityId with selectedBranch
   useEffect(() => {
+    const canSeeAll = isManagerUser(currentUser);
     if (selectedBranch === 'Tất cả chi nhánh') {
-      if (currentUser?.facility_id && !currentUser.is_admin) {
+      if (currentUser?.facility_id && !canSeeAll) {
         setSelectedFacilityId(currentUser.facility_id);
       } else {
         setSelectedFacilityId(null);
@@ -270,7 +280,7 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       const facility = facilities.find(f => f.name === selectedBranch);
       if (facility) {
         setSelectedFacilityId(facility.id || null);
-      } else if (currentUser?.facility_id && !currentUser.is_admin) {
+      } else if (currentUser?.facility_id && !canSeeAll) {
         // If the name lookup fails, keep the authenticated user's primary facility.
         setSelectedFacilityId(currentUser.facility_id);
       }

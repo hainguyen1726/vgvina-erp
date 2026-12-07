@@ -177,7 +177,7 @@ const PartnerStatement: React.FC = () => {
 
     useEffect(() => {
         fetchPartners();
-    }, [selectedFacilityId]);
+    }, [selectedFacilityId, currentUser]);
 
     useEffect(() => {
         if (selectedPartnerId) {
@@ -220,10 +220,12 @@ const PartnerStatement: React.FC = () => {
         let totalIncrease = 0;
         let totalDecrease = 0;
 
-        const withBalance = activities.map(a => {
+        const withBalance = activities.map((a: any) => {
             balance += (a.increase || 0) - (a.decrease || 0);
-            totalIncrease += a.increase || 0;
-            totalDecrease += a.decrease || 0;
+            if (!a.isOpening && a.type !== 'OPENING_BALANCE') {
+                totalIncrease += a.increase || 0;
+                totalDecrease += a.decrease || 0;
+            }
             return { ...a, balance };
         });
 
@@ -253,6 +255,7 @@ const PartnerStatement: React.FC = () => {
     const paginatedActivities = filteredActivities.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
     const handleRowClick = async (item: any) => {
+        if (!item || item.isOpening || item.type === 'OPENING_BALANCE') return;
         try {
             setLoading(true);
             if (item.type === 'SALES_ORDER') {
@@ -418,8 +421,12 @@ const PartnerStatement: React.FC = () => {
                                                 </td>
                                             </tr>
                                         ) : (
-                                            paginatedActivities.map((item) => (
-                                                <tr key={item.id} className="bg-white border-b hover:bg-gray-50 transition-colors cursor-pointer" onClick={() => handleRowClick(item)}>
+                                            paginatedActivities.map((item: any) => (
+                                                <tr
+                                                    key={item.id}
+                                                    className={`border-b transition-colors ${item.isOpening || item.type === 'OPENING_BALANCE' ? 'bg-amber-50/70 font-medium cursor-default' : 'bg-white hover:bg-gray-50 cursor-pointer'}`}
+                                                    onClick={() => handleRowClick(item)}
+                                                >
                                                     <td className="px-6 py-4 whitespace-nowrap">{formatDate(item.date)}</td>
                                                     <td className="px-6 py-4 font-medium text-blue-600">{item.code}</td>
                                                     <td className="px-6 py-4 max-w-xs truncate">{item.description}</td>

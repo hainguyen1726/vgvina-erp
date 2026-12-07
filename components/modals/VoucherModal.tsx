@@ -376,7 +376,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
 
             // Run required resource fetches in parallel
             await Promise.all([
-                loadResource('Partners', () => partnerService.getPartners(), setPartners),
+                loadResource('Partners', () => partnerService.getPartners(undefined, undefined, { includeBalances: false }), setPartners),
                 loadResource('Products', () => productService.getProducts(), setProducts),
                 loadResource('Users', () => userService.getUsers(), setUsers),
                 loadResource('Accounts', () => accountService.getAccounts(), setAccounts),
@@ -1207,7 +1207,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                         </div>
                     </div>
                 </div>
-                <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg gap-2">
+                <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                     <button type="button" onClick={handleRequestClose} disabled={isSaving} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap disabled:opacity-50">
                         Hủy
                     </button>
@@ -1319,7 +1319,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
 
                 {/* Items Table */}
                 <div className="overflow-x-auto border-t pt-4">
-                    <table className="w-full text-sm">
+                    <table className="w-full min-w-[580px] text-sm">
                         <thead className="text-left text-gray-600">
                             <tr>
                                 <th className="p-2 w-1/12">Stt</th>
@@ -1492,11 +1492,11 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     </div>
                 </div>
             </div>
-            <div className="border-t p-4 flex justify-between items-center bg-gray-50 rounded-b-lg">
+            <div className="border-t p-3 sm:p-4 flex flex-wrap justify-between items-center gap-2 bg-gray-50 rounded-b-lg">
                 <button onClick={handleExport} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-green-600 text-white border border-green-700 rounded-md hover:bg-green-700 whitespace-nowrap">
                     <ExcelIcon className="w-4 h-4" /> Xác nhận & Xuất Excel
                 </button>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
                     <button onClick={handleRequestClose} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap">
                         Hủy
                     </button>
@@ -1840,7 +1840,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     {/* Preview */}
                     {renderPreview()}
                 </div>
-                <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg gap-2">
+                <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                     <button onClick={handleDebtNoticeExport} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-green-600 text-white border border-green-700 rounded-md hover:bg-green-700 whitespace-nowrap">
                         <ExcelIcon className="w-4 h-4" /> Xuất Excel
                     </button>
@@ -2007,7 +2007,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                         </div>
                     </fieldset>
                 </div>
-                <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg gap-2">
+                <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                     <button type="button" onClick={handleRequestClose} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap">Hủy</button>
                     <button type="button" onClick={handleSaveDraft} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap">Lưu tạm</button>
                     <button type="button" onClick={() => handleConfirm(true)} className="px-4 py-2 text-sm font-medium bg-[#0066cc] text-white rounded-md hover:bg-[#0052a3] whitespace-nowrap">Xác nhận & In</button>
@@ -2066,7 +2066,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
 
                 {/* Items Table */}
                 <div className="overflow-x-auto border-t pt-4">
-                    <table className="w-full text-sm">
+                    <table className="w-full min-w-[580px] text-sm">
                         <thead className="text-left text-gray-600">
                             <tr>
                                 <th className="p-2 w-1/12">Stt</th>
@@ -2131,7 +2131,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     <PlusIcon className="w-4 h-4" /> Thêm dòng
                 </button>
             </div>
-            <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg gap-2">
+            <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                 <button onClick={handleRequestClose} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap">
                     Hủy
                 </button>
@@ -2187,7 +2187,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
 
                 {/* Items Table */}
                 <div className="overflow-x-auto border-t pt-4">
-                    <table className="w-full text-sm">
+                    <table className="w-full min-w-[580px] text-sm">
                         <thead className="text-left text-gray-600">
                             <tr>
                                 <th className="p-2 w-1/12">Stt</th>
@@ -2242,7 +2242,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     </div>
                 </div>
             </div>
-            <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg gap-2">
+            <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                 <button type="button" onClick={handleRequestClose} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap">
                     Hủy
                 </button>

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { formatDate, formatDateToYYYYMMDD } from '../src/utils/dateUtils';
-import { isHkdSite } from '../src/utils/tenant';
+import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import { Link } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList } from 'recharts';
 import FilterBar from '../components/ui/FilterBar';
@@ -78,7 +78,7 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotificati
                         <p className="text-gray-800 col-span-2">{item.description}</p>
                     </div>
                 </div>
-                <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+                <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                     <button onClick={handleExport} className="flex items-center sm:gap-1.5 p-2.5 sm:px-4 sm:py-2 text-sm font-medium bg-green-100 text-green-700 border border-green-200 rounded-lg hover:bg-green-200">
                         <ExportIcon className="w-4 h-4" />
                         <span className="hidden sm:inline">Xuất file</span>
@@ -233,7 +233,7 @@ const Dashboard: React.FC = () => {
 
                 const [txsRes, ordersRes, debtsRes, stockRes] = await Promise.allSettled([
                     transactionService.getTransactions(undefined, undefined, selectedFacilityId || undefined, undefined, undefined, startDate),
-                    orderService.getSalesOrders(selectedFacilityId || undefined, undefined, startDate),
+                    orderService.getSalesOrderMetrics(selectedFacilityId || undefined, startDate),
                     debtService.getDebts(selectedFacilityId || undefined, undefined, { unpaidOnly: true }),
                     productService.getInventoryValueAtCost(selectedFacilityId || undefined)
                 ]);
@@ -241,12 +241,9 @@ const Dashboard: React.FC = () => {
                 const failedSources: string[] = [];
 
                 if (txsRes.status === 'fulfilled') {
-                    // Filter internal accounting entries (TK KN, TK Nợ NCC) only for VGVINA.
-                    // HKD only uses these two accounts, so filtering would remove all transactions.
+                    // Exclude internal virtual debt accounting entries (TK KN, TK Nợ NCC, PT(N)-, PC(N)-) on both VGVINA and HKD
                     const txs = txsRes.value;
-                    const filteredTxs = isHkdSite()
-                        ? txs
-                        : txs.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
+                    const filteredTxs = txs.filter(t => !isVirtualDebtTransaction(t));
                     setTransactions(filteredTxs);
                 } else {
                     console.error('Error fetching dashboard transactions:', txsRes.reason);
@@ -350,19 +347,19 @@ const Dashboard: React.FC = () => {
 
         const dataSet = metricType === 'sales' ? salesOrders : transactions.filter(t => t.type === TransactionType.EXPENSE);
 
-        // Fix: Used type guards (`in` operator) for safe property access on the union type `SalesOrder | FinancialTransaction`.
         const filterAndSum = (range: [Date, Date]) => {
             if (range[0].getTime() === range[1].getTime() && range[0].getTime() === 0) return 0;
             return dataSet.reduce((sum, item) => {
-                const itemDate = new Date('customer_name' in item ? item.order_date : item.transaction_date);
+                const isOrder = 'order_date' in item;
+                const itemDate = new Date(isOrder ? item.order_date : item.transaction_date);
                 if (itemDate >= range[0] && itemDate <= range[1]) {
-                    if ('customer_name' in item) {
+                    if (isOrder) {
                         const status = item.status;
                         if (status !== OrderStatus.COMPLETED && status !== OrderStatus.DELIVERED) {
                             return sum;
                         }
                     }
-                    return sum + ('customer_name' in item ? item.total_amount : item.amount);
+                    return sum + (isOrder ? Number(item.total_amount || 0) : Number(item.amount || 0));
                 }
                 return sum;
             }, 0);
@@ -387,12 +384,12 @@ const Dashboard: React.FC = () => {
             dailyData[day] = 0;
         }
 
-        // Fix: Used type guards for safe property access here as well.
         dataSet.forEach(item => {
-            const rawItemDate = 'customer_name' in item ? item.order_date : item.transaction_date;
+            const isOrder = 'order_date' in item;
+            const rawItemDate = isOrder ? item.order_date : item.transaction_date;
             const itemDate = new Date(rawItemDate);
             if (itemDate >= currentRange[0] && itemDate <= currentRange[1]) {
-                if ('customer_name' in item) {
+                if (isOrder) {
                     const status = item.status;
                     if (status !== OrderStatus.COMPLETED && status !== OrderStatus.DELIVERED) {
                         return;
@@ -400,7 +397,7 @@ const Dashboard: React.FC = () => {
                 }
                 const day = formatDateToYYYYMMDD(itemDate);
                 if (dailyData.hasOwnProperty(day)) {
-                    dailyData[day] += ('customer_name' in item ? item.total_amount : item.amount);
+                    dailyData[day] += (isOrder ? Number(item.total_amount || 0) : Number(item.amount || 0));
                 }
             }
         });
@@ -452,10 +449,10 @@ const Dashboard: React.FC = () => {
             });
         };
 
+        // Outstanding debts are a point-in-time snapshot across all periods (never truncate unpaid prior-month debts)
         const now = new Date();
-        const filteredDebts = filterByDateRange(debts, 'due_date', currentRange);
-        const payableDebts = filteredDebts.filter(d => d.type === 'PAYABLE' && d.status !== DebtStatus.PAID);
-        const receivableDebts = filteredDebts.filter(d => d.type === 'RECEIVABLE' && d.status !== DebtStatus.PAID);
+        const payableDebts = debts.filter(d => d.type === 'PAYABLE' && d.status !== DebtStatus.PAID);
+        const receivableDebts = debts.filter(d => d.type === 'RECEIVABLE' && d.status !== DebtStatus.PAID);
 
         const noNCC = payableDebts.reduce((sum: number, d: any) => sum + (d.amount || 0), 0);
         const khachNo = receivableDebts.reduce((sum: number, d: any) => sum + (d.amount || 0), 0);
@@ -517,7 +514,7 @@ const Dashboard: React.FC = () => {
 
     return (
         <>
-            <FilterBar onSearch={() => { }} onTimeFilterChange={handleTimeFilterChange} pageTitle={Page.Dashboard} initialFilter="Tháng này" />
+            <FilterBar hideSearch onTimeFilterChange={handleTimeFilterChange} pageTitle={Page.Dashboard} initialFilter="Tháng này" />
 
             <div className="bg-white py-4 px-2 md:p-4 rounded-lg shadow-sm mt-4">
                 <div className="flex items-center justify-between mb-4">

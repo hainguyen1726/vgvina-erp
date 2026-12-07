@@ -280,7 +280,7 @@ const DebtAgingReport: React.FC = () => {
 
   useEffect(() => {
     fetchDebtData();
-  }, [selectedFacilityId]);
+  }, [selectedFacilityId, currentUser]);
 
   // Xử lý thay đổi kích thước màn hình
   useEffect(() => {

@@ -16,6 +16,7 @@ import PrintVoucherTemplate from '../components/print/PrintVoucherTemplate';
 // import { salesOrders as mockSalesOrders, purchaseOrders as mockPurchaseOrders } from '../data/mockData';
 import { DonHangIcon, ThuChiIcon, CongNoIcon, PlusIcon, ExportIcon, EditIcon, DeleteIcon, KhoIcon, ArrowUpIcon, ChevronDownIcon, ArrowsUpDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
 import { formatDate, formatDateToYYYYMMDD, getTodayYYYYMMDD } from '../src/utils/dateUtils';
+import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
 import { excelUtils } from '../src/utils/excelUtils';
 import { useNotification } from '../contexts/NotificationContext';
 import { useBranch } from '../contexts/BranchContext';
@@ -43,8 +44,7 @@ const getStatusBadge = (status: OrderStatus) => {
 export const SalesOrderDetailModal = ({ item, onClose, onEditClick, onDeleteClick, onReturnClick }: { item: OrderType | null, onClose: () => void, onEditClick: (item: OrderType) => void, onDeleteClick: (item: OrderType) => void, onReturnClick?: (item: OrderType) => void }) => {
   const { can, currentUser } = useBranch();
   const [showHistory, setShowHistory] = useState(false);
-  const isAdmin = currentUser?.is_admin === true ||
-    ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
+  const isAdmin = isManagerUser(currentUser);
 
   React.useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -188,7 +188,7 @@ export const SalesOrderDetailModal = ({ item, onClose, onEditClick, onDeleteClic
               </div>
             </div>
           </div>
-          <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+          <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
             {isSalesOrder && item.status === OrderStatus.COMPLETED && (
               <button 
                 onClick={() => onReturnClick?.(item)} 
@@ -317,13 +317,12 @@ const ReportInventoryTransactions: React.FC = () => {
   const fetchOrders = async () => {
     try {
       setLoading(true);
-      const isAdmin = currentUser?.is_admin === true ||
-        ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
-      const employeeIdFilter = !isAdmin ? currentUser?.id : undefined;
+      const salesEmployeeFilter = getScopedEmployeeFilter(currentUser, 'sales');
+      const purchaseEmployeeFilter = getScopedEmployeeFilter(currentUser, 'purchase');
 
       const [sales, purchases] = await Promise.all([
-        orderService.getSalesOrders(selectedFacilityId || undefined, employeeIdFilter, dateRange.from, dateRange.to),
-        orderService.getPurchaseOrders(selectedFacilityId || undefined, employeeIdFilter, dateRange.from, dateRange.to)
+        orderService.getSalesOrders(selectedFacilityId || undefined, salesEmployeeFilter, dateRange.from, dateRange.to),
+        orderService.getPurchaseOrders(selectedFacilityId || undefined, purchaseEmployeeFilter, dateRange.from, dateRange.to)
       ]);
       setSalesOrders(sales);
       setPurchaseOrders(purchases);
@@ -415,20 +414,26 @@ const ReportInventoryTransactions: React.FC = () => {
     const isExport = viewMode === 'export';
     const currentData = isExport ? salesOrders : purchaseOrders;
 
-    // Calculate summaries based on REAL data
-    const totalCount = currentData.length;
-    const totalRevenue = currentData.reduce((acc, curr) => acc + (curr.total_amount || 0), 0);
-    const totalPaid = currentData.reduce((acc, curr) => acc + (curr.amount_paid || 0), 0);
+    // Calculate financial summaries strictly on effective (COMPLETED / DELIVERED) orders so cancelled/draft orders never distort revenue/debt
+    const effectiveOrders = currentData.filter(
+      curr => curr.status === OrderStatus.COMPLETED || curr.status === OrderStatus.DELIVERED
+    );
+    const pendingOrCancelledCount = currentData.length - effectiveOrders.length;
+    const totalCount = effectiveOrders.length;
+    const totalRevenue = effectiveOrders.reduce((acc, curr) => acc + (curr.total_amount || 0), 0);
+    const totalPaid = effectiveOrders.reduce((acc, curr) => acc + (curr.amount_paid || 0), 0);
     const totalDebt = totalRevenue - totalPaid;
 
+    const countSubtitle = pendingOrCancelledCount > 0 ? `(+${pendingOrCancelledCount} chờ/đã hủy)` : undefined;
+
     const salesSummary = [
-      { title: "Tổng số đơn", value: String(totalCount), icon: <DonHangIcon />, colorClass: "bg-blue-100 text-blue-600" },
+      { title: "Đơn hoàn thành", value: String(totalCount), subtitle: countSubtitle, icon: <DonHangIcon />, colorClass: "bg-blue-100 text-blue-600" },
       { title: "Tổng doanh thu", value: `${(totalRevenue / 1000000).toFixed(1)} Tr`, icon: <ThuChiIcon />, colorClass: "bg-green-100 text-green-600" },
       { title: "Còn phải thu", value: `${(totalDebt / 1000000).toFixed(1)} Tr`, icon: <CongNoIcon />, colorClass: "bg-yellow-100 text-yellow-600" }
     ];
 
     const purchaseSummary = [
-      { title: "Tổng tiền nhập", value: `${(totalRevenue / 1000000).toFixed(1)} Tr`, icon: <KhoIcon />, colorClass: "bg-blue-100 text-blue-600" },
+      { title: "Tổng tiền nhập", value: `${(totalRevenue / 1000000).toFixed(1)} Tr`, subtitle: countSubtitle, icon: <KhoIcon />, colorClass: "bg-blue-100 text-blue-600" },
       { title: "Đã thanh toán", value: `${(totalPaid / 1000000).toFixed(1)} Tr`, icon: <ThuChiIcon />, colorClass: "bg-green-100 text-green-600" },
       { title: "Còn phải trả", value: `${(totalDebt / 1000000).toFixed(1)} Tr`, icon: <CongNoIcon />, colorClass: "bg-red-100 text-red-600" }
     ];
@@ -515,7 +520,7 @@ const ReportInventoryTransactions: React.FC = () => {
   const paginatedData = sortedData.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
   const groupedData = paginatedData.reduce((acc, order) => {
-    const date = order.order_date;
+    const date = formatDateToYYYYMMDD(order.order_date) || order.order_date;
     if (!acc[date]) acc[date] = [];
     acc[date].push(order);
     return acc;
@@ -554,7 +559,7 @@ const ReportInventoryTransactions: React.FC = () => {
 
         // Fetch partners, products, and real accounts from vgvina_accounts
         const [partnersList, productsList, accountsList] = await Promise.all([
-          partnerService.getPartners(),
+          partnerService.getPartners(undefined, undefined, { includeBalances: false }),
           productService.getProducts(),
           accountService.getAccounts()
         ]);

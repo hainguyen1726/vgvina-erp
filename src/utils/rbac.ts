@@ -14,11 +14,20 @@ const MANAGER_ROLE_NAMES = new Set([
     'admin',
     'Admin',
     'Quản trị viên',
+    'Admin Eco',
+    'Nhân viên Admin Eco',
     'Quản lý Chi nhánh',
     'Kế toán HO',
     'Kế toán',
     'Ban Lãnh đạo',
     'Giám đốc',
+]);
+
+const WAREHOUSE_ROLE_NAMES = new Set([
+    'Nhân viên kho',
+    'nhanvien_kho',
+    'Thủ kho',
+    'Quản lý kho',
 ]);
 
 const BLOCKED_STATUSES = new Set([
@@ -30,12 +39,50 @@ const BLOCKED_STATUSES = new Set([
 
 export const isAdminUser = (user: RbacUserLike | null | undefined): boolean => {
     if (!user) return false;
-    return user.is_admin === true || ADMIN_ROLE_NAMES.has(user.role || '');
+    return (
+        user.is_admin === true ||
+        ADMIN_ROLE_NAMES.has((user.role || '').trim()) ||
+        ADMIN_ROLE_NAMES.has((user.legacy_role || '').trim())
+    );
 };
 
 export const isManagerUser = (user: RbacUserLike | null | undefined): boolean => {
     if (!user) return false;
-    return user.is_admin === true || MANAGER_ROLE_NAMES.has(user.role || '');
+    return (
+        isAdminUser(user) ||
+        MANAGER_ROLE_NAMES.has((user.role || '').trim()) ||
+        MANAGER_ROLE_NAMES.has((user.legacy_role || '').trim())
+    );
+};
+
+export const isWarehouseUser = (user: RbacUserLike | null | undefined): boolean => {
+    if (!user) return false;
+    return (
+        WAREHOUSE_ROLE_NAMES.has((user.role || '').trim()) ||
+        WAREHOUSE_ROLE_NAMES.has((user.legacy_role || '').trim())
+    );
+};
+
+export type EmployeeFilterScope = 'sales' | 'purchase' | 'warehouse' | 'finance' | 'debt';
+
+/**
+ * Determines whether a query should be restricted to a single employee's assigned records.
+ * - Managers (`Admin`, `Admin Eco`, `Giám đốc`, `Kế toán`, `Quản lý Chi nhánh`, etc.) see all records.
+ * - Warehouse vouchers (`warehouse` = transfers, scrapping, returns) and `purchase` orders for
+ *   Warehouse Staff (`Nhân viên kho`) are scoped by branch (`selectedFacilityId`), not `employeeId`,
+ *   so warehouse keepers never miss incoming receipts or inter-branch transfers.
+ * - Regular sales/staff (`Nhân viên`) continue seeing their assigned records.
+ */
+export const getScopedEmployeeFilter = (
+    user: RbacUserLike | null | undefined,
+    scope: EmployeeFilterScope
+): number | undefined => {
+    if (!user || user.id === undefined || user.id === null) return undefined;
+    if (isManagerUser(user)) return undefined;
+    if (scope === 'warehouse') return undefined;
+    if (scope === 'purchase' && isWarehouseUser(user)) return undefined;
+    const numId = Number(user.id);
+    return Number.isFinite(numId) ? numId : undefined;
 };
 
 /**

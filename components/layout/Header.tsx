@@ -152,16 +152,17 @@ const Header: React.FC<HeaderProps> = ({ isSidebarCollapsed = false }) => {
             {availableBranches.length > 1 ? (
               <button
                 onClick={() => setIsBranchDropdownOpen(!isBranchDropdownOpen)}
-                className="flex items-center text-sm font-medium text-white/90 hover:text-white focus:outline-none p-1 rounded-md hover:bg-white/10"
+                className="flex items-center text-sm font-medium text-white/95 hover:text-white focus:outline-none px-2 py-1 rounded-md hover:bg-white/10"
+                title={selectedBranch}
               >
-                <MapPinIcon className="w-5 h-5 text-red-400" />
-                <span className="ml-1.5 hidden sm:inline">{selectedBranch}</span>
-                <ChevronDownIcon className="hidden sm:block" />
+                <MapPinIcon className="w-4 h-4 sm:w-5 sm:h-5 text-red-300 flex-shrink-0" />
+                <span className="ml-1 sm:ml-1.5 max-w-[105px] sm:max-w-[200px] truncate text-xs sm:text-sm">{selectedBranch}</span>
+                <ChevronDownIcon className="w-4 h-4 ml-0.5 flex-shrink-0" />
               </button>
             ) : (
-              <div className="flex items-center text-sm font-medium text-white/90 p-1">
-                <MapPinIcon className="w-5 h-5 text-red-400" />
-                <span className="ml-1.5 hidden sm:inline">{selectedBranch}</span>
+              <div className="flex items-center text-sm font-medium text-white/95 px-2 py-1" title={selectedBranch}>
+                <MapPinIcon className="w-4 h-4 sm:w-5 sm:h-5 text-red-300 flex-shrink-0" />
+                <span className="ml-1 sm:ml-1.5 max-w-[115px] sm:max-w-[200px] truncate text-xs sm:text-sm">{selectedBranch}</span>
               </div>
             )}
             {isBranchDropdownOpen && (

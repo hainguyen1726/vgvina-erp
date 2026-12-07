@@ -12,7 +12,7 @@ import { orderService } from '../src/services/orderService';
 import { useBranch } from '../contexts/BranchContext';
 import { ReturnIcon, PlusIcon, ExportIcon, EditIcon, DeleteIcon, ArrowsUpDownIcon, ArrowUpIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
 import { formatDate, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
 import { useNotification } from '../contexts/NotificationContext';
 import { excelUtils } from '../src/utils/excelUtils';
 import { RecordHistoryModal } from '../components/modals/RecordHistoryModal';
@@ -105,7 +105,7 @@ const Returns: React.FC = () => {
   const fetchReturnVouchers = async () => {
     try {
       setLoading(true);
-      const employeeIdFilter = !isManagerUser(currentUser) ? currentUser?.id : undefined;
+      const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'warehouse');
       const data = await orderService.getReturnVouchers(selectedFacilityId || undefined, employeeIdFilter);
       setReturnVouchers(data);
 

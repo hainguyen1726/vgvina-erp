@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD, toVnStartOfDay, toVnEndOfDay } from '../src/utils/dateUtils';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
 import { useLocation, Link, useNavigate } from 'react-router-dom';
 import FilterBar from '../components/ui/FilterBar';
 import SummaryCard from '../components/ui/SummaryCard';
@@ -274,7 +274,7 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: Debt
               </div>
             </div>
           </div>
-          <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+          <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
             {isAdmin && (
               <button 
                 onClick={() => setShowHistory(true)} 
@@ -487,7 +487,7 @@ const ReturnVoucherDetailModal = ({
               </div>
             </div>
           </div>
-          <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+          <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
             <button onClick={() => setIsPrinting(true)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-[#0066cc] text-white rounded-lg hover:bg-[#0052a3] whitespace-nowrap">
               In phiếu
             </button>
@@ -612,7 +612,7 @@ const Debt: React.FC = () => {
   useEffect(() => {
     fetchDebts();
     fetchStats();
-  }, [selectedFacilityId, timeFilter]);
+  }, [selectedFacilityId, currentUser, timeFilter]);
 
   const fetchStats = async () => {
     try {
@@ -644,7 +644,7 @@ const Debt: React.FC = () => {
         ? (isAdmin ? undefined : '00000000-0000-0000-0000-000000000000')
         : selectedFacilityId;
 
-      const employeeIdFilter = !isAdmin ? currentUser?.id : undefined;
+      const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'debt');
 
       const data = await debtService.getDebts(facilityFilter || undefined, employeeIdFilter);
       setDebts(data);
@@ -681,7 +681,7 @@ const Debt: React.FC = () => {
       try {
         const fileData = await excelUtils.readExcel(e.target.files[0]);
         // Fetch partners to map names to IDs
-        const partners = await partnerService.getPartners();
+        const partners = await partnerService.getPartners(undefined, undefined, { includeBalances: false });
 
         const mappedData = fileData.map((row: any) => {
           const partnerName = row['Tên đối tác'];
@@ -986,6 +986,7 @@ const Debt: React.FC = () => {
 
   const handleActivityClick = async (row: any, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!row || row.isOpening || row.type === 'OPENING_BALANCE') return;
     try {
       setLoadingStatement(true);
       if (row.type === 'SALES_ORDER') {

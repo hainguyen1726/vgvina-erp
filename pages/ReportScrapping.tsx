@@ -13,7 +13,7 @@ import { useBranch } from '../contexts/BranchContext';
 import { DeleteIcon, PlusIcon, ExportIcon, EditIcon, ArrowsUpDownIcon, ArrowUpIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
 import { useNotification } from '../contexts/NotificationContext';
 import { formatDate, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
 import { RecordHistoryModal } from '../components/modals/RecordHistoryModal';
 
 // Confirmation Modal
@@ -129,7 +129,7 @@ const DetailModal = ({ item, onClose, onDeleteClick, canDelete }: { item: Scrapp
                         </table>
                     </div>
                 </div>
-                <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+                <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                     {isAdmin && (
                         <button 
                             onClick={() => setShowHistory(true)} 
@@ -207,7 +207,7 @@ const ReportScrapping: React.FC = () => {
     const fetchVouchers = async () => {
         try {
             setLoading(true);
-            const employeeIdFilter = !isManagerUser(currentUser) ? currentUser?.id : undefined;
+            const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'warehouse');
             const data = await orderService.getScrappingVouchers(selectedFacilityId || undefined, employeeIdFilter);
             setVouchers(data as any[]);
 

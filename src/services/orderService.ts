@@ -3,6 +3,8 @@ import { SalesOrder, PurchaseOrder, OrderItem, OrderStatus, TransactionType } fr
 import { debtService } from './debtService';
 import { accountService } from './accountService';
 import { isEffectiveOrderStatus, planOrderUpdateFlow } from '../utils/orderAndAuthCore';
+import { normalizeDbStartDate, normalizeDbEndDate } from '../utils/dateUtils';
+import { matchesAssignedEmployee } from '../utils/dataVisibilityCore';
 
 // Types for creating orders (omitting auto-generated fields)
 export interface CreateOrderPayload {
@@ -294,48 +296,65 @@ export const orderService = {
         }
     },
 
+    async getSalesOrderMetrics(
+        facilityId?: string,
+        startDate?: string,
+        endDate?: string
+    ): Promise<Array<{ id: string; order_date: string; status: OrderStatus; total_amount: number }>> {
+        const dbStart = normalizeDbStartDate(startDate);
+        const dbEnd = normalizeDbEndDate(endDate);
+
+        let query = supabase
+            .from('vgvina_sales_orders')
+            .select('id, order_date, status, total_amount')
+            .order('order_date', { ascending: false });
+
+        if (facilityId) query = query.eq('facility_id', facilityId);
+        if (dbStart) query = query.gte('order_date', dbStart);
+        if (dbEnd) query = query.lte('order_date', dbEnd);
+
+        const { data, error } = await query;
+        if (error) throw error;
+        return (data || []) as Array<{ id: string; order_date: string; status: OrderStatus; total_amount: number }>;
+    },
+
     async getSalesOrders(facilityId?: string, employeeId?: number, startDate?: string, endDate?: string): Promise<SalesOrder[]> {
-        // Try join first (preferred)
+        const dbStart = normalizeDbStartDate(startDate);
+        const dbEnd = normalizeDbEndDate(endDate);
+
+        // Try join first (preferred) — always LEFT JOIN assignees so co-assignees are preserved
         try {
             let query = supabase
                 .from('vgvina_sales_orders')
-                .select(
-                    employeeId
-                        ? `
-                            *,
-                            partner:customer_id ( name ),
-                            items:vgvina_sales_order_items (*, product:product_id ( id, name, sku, unit )),
-                            facility:facility_id ( name ),
-                            assignees:vgvina_sales_order_assignees!inner (
-                                employee:employee_id ( id, full_name )
-                            )
-                        `
-                        : `
-                            *,
-                            partner:customer_id ( name ),
-                            items:vgvina_sales_order_items (*, product:product_id ( id, name, sku, unit )),
-                            facility:facility_id ( name ),
-                            assignees:vgvina_sales_order_assignees (
-                                employee:employee_id ( id, full_name )
-                            )
-                        `
-                )
+                .select(`
+                    *,
+                    partner:customer_id ( name ),
+                    items:vgvina_sales_order_items (*, product:product_id ( id, name, sku, unit )),
+                    facility:facility_id ( name ),
+                    assignees:vgvina_sales_order_assignees (
+                        employee_id,
+                        employee:employee_id ( id, full_name )
+                    )
+                `)
                 .order('order_date', { ascending: false });
 
             if (facilityId) query = query.eq('facility_id', facilityId);
-            if (employeeId) query = query.filter('vgvina_sales_order_assignees.employee_id', 'eq', employeeId);
-            if (startDate) query = query.gte('order_date', startDate);
-            if (endDate) query = query.lte('order_date', endDate);
+            if (dbStart) query = query.gte('order_date', dbStart);
+            if (dbEnd) query = query.lte('order_date', dbEnd);
 
             const { data, error } = await query;
             if (error) throw error;
 
-            return data.map((order: any) => ({
+            const filtered = employeeId
+                ? (data || []).filter((order: any) => matchesAssignedEmployee(order, employeeId))
+                : (data || []);
+
+            return filtered.map((order: any) => ({
                 ...order,
-                customer_name: order.partner?.name,
+                customer_name: order.partner?.name || '',
                 facility_name: order.facility?.name,
                 items: order.items,
-                assigned_user_ids: (order.assignees || []).map((a: any) => String(a.employee?.id)),
+                assigned_user_ids: (order.assignees || []).map((a: any) => String(a.employee?.id ?? a.employee_id)).filter(Boolean),
                 assigned_user_names: (order.assignees || []).map((a: any) => a.employee?.full_name).filter(Boolean)
             }));
         } catch (err: any) {
@@ -347,18 +366,22 @@ export const orderService = {
                 .order('order_date', { ascending: false });
 
             if (facilityId) query = query.eq('facility_id', facilityId);
-            if (startDate) query = query.gte('order_date', startDate);
-            if (endDate) query = query.lte('order_date', endDate);
+            if (dbStart) query = query.gte('order_date', dbStart);
+            if (dbEnd) query = query.lte('order_date', dbEnd);
 
             const { data, error } = await query;
             if (error) throw error;
 
-            return data.map((order: any) => ({
+            const filtered = employeeId
+                ? (data || []).filter((order: any) => matchesAssignedEmployee(order, employeeId))
+                : (data || []);
+
+            return filtered.map((order: any) => ({
                 ...order,
-                customer_name: order.partner?.name,
+                customer_name: order.partner?.name || '',
                 facility_name: order.facility?.name,
                 items: order.items,
-                assigned_user_ids: [],
+                assigned_user_ids: order.assigned_user_id ? [String(order.assigned_user_id)] : [],
                 assigned_user_names: []
             }));
         }
@@ -421,47 +444,42 @@ export const orderService = {
     },
 
     async getPurchaseOrders(facilityId?: string, employeeId?: number, startDate?: string, endDate?: string): Promise<PurchaseOrder[]> {
-        // Try join first
+        const dbStart = normalizeDbStartDate(startDate);
+        const dbEnd = normalizeDbEndDate(endDate);
+
+        // Try join first — always LEFT JOIN assignees so co-assignees are preserved
         try {
             let query = supabase
                 .from('vgvina_purchase_orders')
-                .select(
-                    employeeId
-                        ? `
-                            *,
-                            partner:supplier_id ( name ),
-                            items:vgvina_purchase_order_items (*, product:product_id ( id, name, sku, unit )),
-                            facility:facility_id ( name ),
-                            assignees:vgvina_purchase_order_assignees!inner (
-                                employee:employee_id ( id, full_name )
-                            )
-                        `
-                        : `
-                            *,
-                            partner:supplier_id ( name ),
-                            items:vgvina_purchase_order_items (*, product:product_id ( id, name, sku, unit )),
-                            facility:facility_id ( name ),
-                            assignees:vgvina_purchase_order_assignees (
-                                employee:employee_id ( id, full_name )
-                            )
-                        `
-                )
+                .select(`
+                    *,
+                    partner:supplier_id ( name ),
+                    items:vgvina_purchase_order_items (*, product:product_id ( id, name, sku, unit )),
+                    facility:facility_id ( name ),
+                    assignees:vgvina_purchase_order_assignees (
+                        employee_id,
+                        employee:employee_id ( id, full_name )
+                    )
+                `)
                 .order('order_date', { ascending: false });
 
             if (facilityId) query = query.eq('facility_id', facilityId);
-            if (employeeId) query = query.filter('vgvina_purchase_order_assignees.employee_id', 'eq', employeeId);
-            if (startDate) query = query.gte('order_date', startDate);
-            if (endDate) query = query.lte('order_date', endDate);
+            if (dbStart) query = query.gte('order_date', dbStart);
+            if (dbEnd) query = query.lte('order_date', dbEnd);
 
             const { data, error } = await query;
             if (error) throw error;
 
-            return data.map((order: any) => ({
+            const filtered = employeeId
+                ? (data || []).filter((order: any) => matchesAssignedEmployee(order, employeeId))
+                : (data || []);
+
+            return filtered.map((order: any) => ({
                 ...order,
-                supplier_name: order.partner?.name,
+                supplier_name: order.partner?.name || '',
                 facility_name: order.facility?.name,
                 items: order.items,
-                assigned_user_ids: (order.assignees || []).map((a: any) => String(a.employee?.id)),
+                assigned_user_ids: (order.assignees || []).map((a: any) => String(a.employee?.id ?? a.employee_id)).filter(Boolean),
                 assigned_user_names: (order.assignees || []).map((a: any) => a.employee?.full_name).filter(Boolean)
             }));
         } catch (err: any) {
@@ -472,18 +490,22 @@ export const orderService = {
                 .order('order_date', { ascending: false });
 
             if (facilityId) query = query.eq('facility_id', facilityId);
-            if (startDate) query = query.gte('order_date', startDate);
-            if (endDate) query = query.lte('order_date', endDate);
+            if (dbStart) query = query.gte('order_date', dbStart);
+            if (dbEnd) query = query.lte('order_date', dbEnd);
 
             const { data, error } = await query;
             if (error) throw error;
 
-            return data.map((order: any) => ({
+            const filtered = employeeId
+                ? (data || []).filter((order: any) => matchesAssignedEmployee(order, employeeId))
+                : (data || []);
+
+            return filtered.map((order: any) => ({
                 ...order,
-                supplier_name: order.partner?.name,
+                supplier_name: order.partner?.name || '',
                 facility_name: order.facility?.name,
                 items: order.items,
-                assigned_user_ids: [],
+                assigned_user_ids: order.assigned_user_id ? [String(order.assigned_user_id)] : [],
                 assigned_user_names: []
             }));
         }
@@ -1081,39 +1103,29 @@ export const orderService = {
 
     async getReturnVouchers(facilityId?: string, employeeId?: number): Promise<any[]> {
         try {
-            let query = supabase
+            const query = supabase
                 .from('vgvina_return_vouchers')
-                .select(
-                    employeeId
-                        ? `
-                            *,
-                            items:vgvina_return_voucher_items (
-                                *,
-                                product:product_id ( id, name, sku, unit )
-                            ),
-                            assignees:vgvina_return_assignees!inner (
-                                employee:employee_id ( id, full_name )
-                            )
-                        `
-                        : `
-                            *,
-                            items:vgvina_return_voucher_items (
-                                *,
-                                product:product_id ( id, name, sku, unit )
-                            ),
-                            assignees:vgvina_return_assignees (
-                                employee:employee_id ( id, full_name )
-                            )
-                        `
-                )
+                .select(`
+                    *,
+                    items:vgvina_return_voucher_items (
+                        *,
+                        product:product_id ( id, name, sku, unit )
+                    ),
+                    assignees:vgvina_return_assignees (
+                        employee_id,
+                        employee:employee_id ( id, full_name )
+                    )
+                `)
                 .order('created_at', { ascending: false });
 
-            if (employeeId) query = query.filter('vgvina_return_assignees.employee_id', 'eq', employeeId);
-
-            const { data: returnsData, error: returnsError } = await query;
+            const { data: rawReturnsData, error: returnsError } = await query;
             if (returnsError) throw returnsError;
 
-            if (!returnsData || returnsData.length === 0) return [];
+            const returnsData = employeeId
+                ? (rawReturnsData || []).filter((r: any) => matchesAssignedEmployee(r, employeeId))
+                : (rawReturnsData || []);
+
+            if (returnsData.length === 0) return [];
 
             // Fetch ONLY the sales/purchase orders actually referenced by return vouchers
             const relatedOrderIds = Array.from(
@@ -1193,42 +1205,31 @@ export const orderService = {
         try {
             let query = supabase
                 .from('vgvina_internal_transfers')
-                .select(
-                    employeeId
-                        ? `
-                            *,
-                            from_facility:from_facility_id ( name ),
-                            to_facility:to_facility_id ( name ),
-                            items:vgvina_internal_transfer_items (
-                                *,
-                                product:product_id ( id, name, sku, unit, price )
-                            ),
-                            assignees:vgvina_internal_transfer_assignees!inner (
-                                employee:employee_id ( id, full_name )
-                            )
-                        `
-                        : `
-                            *,
-                            from_facility:from_facility_id ( name ),
-                            to_facility:to_facility_id ( name ),
-                            items:vgvina_internal_transfer_items (
-                                *,
-                                product:product_id ( id, name, sku, unit, price )
-                            ),
-                            assignees:vgvina_internal_transfer_assignees (
-                                employee:employee_id ( id, full_name )
-                            )
-                        `
-                )
+                .select(`
+                    *,
+                    from_facility:from_facility_id ( name ),
+                    to_facility:to_facility_id ( name ),
+                    items:vgvina_internal_transfer_items (
+                        *,
+                        product:product_id ( id, name, sku, unit, price )
+                    ),
+                    assignees:vgvina_internal_transfer_assignees (
+                        employee_id,
+                        employee:employee_id ( id, full_name )
+                    )
+                `)
                 .order('created_at', { ascending: false });
 
             if (facilityId) {
                 query = query.or(`from_facility_id.eq.${facilityId},to_facility_id.eq.${facilityId}`);
             }
-            if (employeeId) query = query.filter('vgvina_internal_transfer_assignees.employee_id', 'eq', employeeId);
 
-            const { data, error } = await query;
+            const { data: rawData, error } = await query;
             if (error) throw error;
+
+            const data = employeeId
+                ? (rawData || []).filter((v: any) => matchesAssignedEmployee(v, employeeId))
+                : (rawData || []);
 
             return data.map((v: any) => ({
                 ...v,
@@ -1273,38 +1274,28 @@ export const orderService = {
         try {
             let query = supabase
                 .from('vgvina_scrapping_vouchers')
-                .select(
-                    employeeId
-                        ? `
-                            *,
-                            facility:facility_id ( name ),
-                            items:vgvina_scrapping_voucher_items (
-                                *,
-                                product:product_id ( id, name, sku, unit, price )
-                            ),
-                            assignees:vgvina_scrapping_assignees!inner (
-                                employee:employee_id ( id, full_name )
-                            )
-                        `
-                        : `
-                            *,
-                            facility:facility_id ( name ),
-                            items:vgvina_scrapping_voucher_items (
-                                *,
-                                product:product_id ( id, name, sku, unit, price )
-                            ),
-                            assignees:vgvina_scrapping_assignees (
-                                employee:employee_id ( id, full_name )
-                            )
-                        `
-                )
+                .select(`
+                    *,
+                    facility:facility_id ( name ),
+                    items:vgvina_scrapping_voucher_items (
+                        *,
+                        product:product_id ( id, name, sku, unit, price )
+                    ),
+                    assignees:vgvina_scrapping_assignees (
+                        employee_id,
+                        employee:employee_id ( id, full_name )
+                    )
+                `)
                 .order('created_at', { ascending: false });
 
             if (facilityId) query = query.eq('facility_id', facilityId);
-            if (employeeId) query = query.filter('vgvina_scrapping_assignees.employee_id', 'eq', employeeId);
 
-            const { data, error } = await query;
+            const { data: rawData, error } = await query;
             if (error) throw error;
+
+            const data = employeeId
+                ? (rawData || []).filter((v: any) => matchesAssignedEmployee(v, employeeId))
+                : (rawData || []);
 
             return data.map((v: any) => ({
                 ...v,

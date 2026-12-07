@@ -362,7 +362,7 @@ const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product, onClos
                     </div>
 
                 </div>
-                <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+                <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                     <button onClick={() => onExport(product)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-green-100 text-green-700 border border-green-200 rounded-lg hover:bg-green-200">
                         <ExportIcon className="w-4 h-4" /> Xuất file
                     </button>
@@ -386,23 +386,22 @@ const Warehouse: React.FC = () => {
     const { showNotification } = useNotification();
     const [products, setProducts] = useState<Product[]>([]);
     const [categories, setCategories] = useState<Category[]>([]);
+    const [stockValueAtCost, setStockValueAtCost] = useState<number>(0);
     const [loading, setLoading] = useState(true);
+
+    const resolveWarehouseFacilityFilter = () =>
+        selectedFacilityId === null
+            ? (isManagerUser(currentUser) ? undefined : '00000000-0000-0000-0000-000000000000')
+            : selectedFacilityId;
 
     useEffect(() => {
         const fetchInitialData = async () => {
             try {
                 setLoading(true);
-                // Fetch categories
-                const cats = await categoryService.getProductCategories();
-                setCategories(cats);
+                const facilityFilter = resolveWarehouseFacilityFilter();
 
-                // Fetch products
-                const facilityFilter = selectedFacilityId === null
-                    ? (currentUser?.is_admin ? undefined : '00000000-0000-0000-0000-000000000000')
-                    : selectedFacilityId;
-
-                // ⚠️ DEBUG: Log when non-admin has no facility
-                if (selectedFacilityId === null && !currentUser?.is_admin) {
+                // ⚠️ DEBUG: Log when non-manager has no facility
+                if (selectedFacilityId === null && !isManagerUser(currentUser)) {
                     console.warn('[Warehouse] ⚠️ Non-admin user has NO facility assigned!', {
                         user: currentUser?.name,
                         branch: currentUser?.branch,
@@ -417,8 +416,14 @@ const Warehouse: React.FC = () => {
                     );
                 }
 
-                const data = await productService.getProducts(facilityFilter);
+                const [cats, data, costStats] = await Promise.all([
+                    categoryService.getProductCategories(),
+                    productService.getProducts(facilityFilter),
+                    productService.getInventoryValueAtCost(facilityFilter),
+                ]);
+                setCategories(cats);
                 setProducts(data);
+                setStockValueAtCost(costStats.totalValue);
             } catch (error) {
                 console.error("Failed to fetch data", error);
             } finally {
@@ -525,11 +530,13 @@ const Warehouse: React.FC = () => {
                 if (newProduct) {
                     // Map back to our Product type if needed, or just re-fetch
                     // For now, let's just re-fetch to be safe and accurate
-                    const facilityFilter = selectedFacilityId === null
-                        ? (currentUser?.is_admin ? undefined : '00000000-0000-0000-0000-000000000000')
-                        : selectedFacilityId;
-                    const data = await productService.getProducts(facilityFilter);
+                    const facilityFilter = resolveWarehouseFacilityFilter();
+                    const [data, costStats] = await Promise.all([
+                        productService.getProducts(facilityFilter),
+                        productService.getInventoryValueAtCost(facilityFilter),
+                    ]);
                     setProducts(data);
+                    setStockValueAtCost(costStats.totalValue);
                     showNotification('Thêm sản phẩm mới thành công', 'success');
                 }
             }
@@ -580,11 +587,13 @@ const Warehouse: React.FC = () => {
             const results = await productService.syncInventory();
             const changed = results.filter(r => r.old_quantity !== r.new_quantity);
             // Reload products after sync
-            const facilityFilter = selectedFacilityId === null
-                ? (currentUser?.is_admin ? undefined : '00000000-0000-0000-0000-000000000000')
-                : selectedFacilityId;
-            const data = await productService.getProducts(facilityFilter);
+            const facilityFilter = resolveWarehouseFacilityFilter();
+            const [data, costStats] = await Promise.all([
+                productService.getProducts(facilityFilter),
+                productService.getInventoryValueAtCost(facilityFilter),
+            ]);
             setProducts(data);
+            setStockValueAtCost(costStats.totalValue);
             if (changed.length > 0) {
                 showNotification(`✅ Đồng bộ xong! ${changed.length} sản phẩm được cập nhật.`, 'success');
             } else {
@@ -653,11 +662,13 @@ const Warehouse: React.FC = () => {
                 showNotification(`Nhập thành công ${mappedProducts.length} sản phẩm!`, 'success');
 
                 // Refresh list
-                const facilityFilter = selectedFacilityId === null
-                    ? (currentUser?.is_admin ? undefined : '00000000-0000-0000-0000-000000000000')
-                    : selectedFacilityId;
-                const freshData = await productService.getProducts(facilityFilter);
+                const facilityFilter = resolveWarehouseFacilityFilter();
+                const [freshData, costStats] = await Promise.all([
+                    productService.getProducts(facilityFilter),
+                    productService.getInventoryValueAtCost(facilityFilter),
+                ]);
                 setProducts(freshData);
+                setStockValueAtCost(costStats.totalValue);
             } else {
                 showNotification('File trống hoặc không đúng định dạng', 'warning');
             }
@@ -680,11 +691,17 @@ const Warehouse: React.FC = () => {
 
     return (
         <>
-            <FilterBar onSearch={setSearchTerm} onTimeFilterChange={() => { }} pageTitle={Page.TonKho} backPath="/bao-cao" />
+            <FilterBar onSearch={setSearchTerm} hideTimeFilter pageTitle={Page.TonKho} backPath="/bao-cao" />
 
             {/* Desktop Summary Cards */}
             <div className="hidden md:flex space-x-4">
-                <SummaryCard title="Giá trị tồn kho" value={totalQuantity > 0 ? ((products.reduce((sum, p) => sum + (p.quantity * p.price), 0)) / 1000000000 > 1 ? (products.reduce((sum, p) => sum + (p.quantity * p.price), 0) / 1000000000).toFixed(1) + " Tỷ" : (products.reduce((sum, p) => sum + (p.quantity * p.price), 0) / 1000000).toFixed(1) + " Tr") : "0 ₫"} icon={<KhoIcon />} colorClass="bg-blue-100 text-blue-600" />
+                <SummaryCard
+                    title="Giá trị tồn kho"
+                    value={stockValueAtCost > 0 ? (stockValueAtCost >= 1e9 ? (stockValueAtCost / 1e9).toFixed(1).replace('.', ',') + " Tỷ ₫" : (stockValueAtCost >= 1e6 ? (stockValueAtCost / 1e6).toFixed(1).replace('.', ',') + " Tr ₫" : Math.round(stockValueAtCost).toLocaleString('vi-VN') + " ₫")) : "0 ₫"}
+                    subtitle="Tính theo giá vốn bình quân"
+                    icon={<KhoIcon />}
+                    colorClass="bg-blue-100 text-blue-600"
+                />
                 <SummaryCard title="Tổng số lượng" value={totalQuantity.toLocaleString('vi-VN')} icon={<KhoIcon />} colorClass="bg-green-100 text-green-600" />
                 <SummaryCard title="Sản phẩm dưới định mức" value={products.filter(p => p.quantity < 10).length.toString()} icon={<KhoIcon />} colorClass="bg-yellow-100 text-yellow-600" />
             </div>
@@ -692,8 +709,8 @@ const Warehouse: React.FC = () => {
             {/* Mobile Summary Cards */}
             <div className="md:hidden grid grid-cols-2 gap-4">
                 <div className="block bg-white p-3 rounded-lg shadow-sm">
-                    <p className="text-xs font-medium text-gray-500">Giá trị tồn</p>
-                    <p className="text-base font-bold text-blue-600 mt-1">{totalQuantity > 0 ? ((products.reduce((sum, p) => sum + (p.quantity * p.price), 0)) / 1000000000 > 1 ? (products.reduce((sum, p) => sum + (p.quantity * p.price), 0) / 1000000000).toFixed(1) + " Tỷ" : (products.reduce((sum, p) => sum + (p.quantity * p.price), 0) / 1000000).toFixed(1) + " Tr") : "0 ₫"}</p>
+                    <p className="text-xs font-medium text-gray-500">Giá trị tồn (giá vốn)</p>
+                    <p className="text-base font-bold text-blue-600 mt-1">{stockValueAtCost > 0 ? (stockValueAtCost >= 1e9 ? (stockValueAtCost / 1e9).toFixed(1).replace('.', ',') + " Tỷ ₫" : (stockValueAtCost >= 1e6 ? (stockValueAtCost / 1e6).toFixed(1).replace('.', ',') + " Tr ₫" : Math.round(stockValueAtCost).toLocaleString('vi-VN') + " ₫")) : "0 ₫"}</p>
                 </div>
                 <div className="block bg-white p-3 rounded-lg shadow-sm">
                     <p className="text-xs font-medium text-gray-500">Tổng số lượng</p>

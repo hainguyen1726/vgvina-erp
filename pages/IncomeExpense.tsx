@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { formatDate, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { isVirtualDebtAccountName, isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import { useLocation, Link, useNavigate } from 'react-router-dom';
 import FilterBar from '../components/ui/FilterBar';
 import SummaryCard from '../components/ui/SummaryCard';
@@ -116,7 +117,7 @@ export const IncomeExpenseDetailModal = ({ item, onClose, onEditClick, onDeleteC
               <p className="text-gray-800 col-span-2">{item.description}</p>
             </div>
           </div>
-          <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+          <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
             {isAdmin && (
               <button 
                 onClick={() => setShowHistory(true)} 
@@ -203,6 +204,7 @@ const IncomeExpense: React.FC = () => {
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [accounts, setAccounts] = useState<AdminAccount[]>([]);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [includeSharedTxns, setIncludeSharedTxns] = useState(false);
 
   useEffect(() => {
     const handleResize = () => {
@@ -225,14 +227,13 @@ const IncomeExpense: React.FC = () => {
 
   useEffect(() => {
     fetchTransactions();
-  }, [selectedFacilityId, currentUser, timeFilter, typeFilter]);
+  }, [selectedFacilityId, currentUser, timeFilter, typeFilter, includeSharedTxns]);
 
   // Load accounts for filters on mount
   useEffect(() => {
     accountService.getAccounts()
       .then(data => {
-        // Filter out TK KN and TK Nợ NCC only for VGVINA
-        const cashAccounts = isHkdSite() ? data : data.filter(acc => acc.name !== 'TK KN' && acc.name !== 'TK Nợ NCC');
+        const cashAccounts = data.filter(acc => !isVirtualDebtAccountName(acc.name));
         setAccounts(cashAccounts);
       })
       .catch(err => console.error("Error loading accounts:", err));
@@ -262,9 +263,7 @@ const IncomeExpense: React.FC = () => {
   const fetchTransactions = async () => {
     try {
       setLoading(true);
-      // If user is not manager/admin, filter by their own ID.
-      const isAdmin = isManagerUser(currentUser);
-      const employeeIdFilter = !isAdmin ? currentUser?.id : undefined;
+      const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'finance');
 
       // Calculate local VN YYYY-MM-DD bounds cleanly
       const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
@@ -276,9 +275,11 @@ const IncomeExpense: React.FC = () => {
         employeeIdFilter,
         undefined,
         range.fromStr,
-        range.toStr
+        range.toStr,
+        undefined,
+        { includeNullFacility: Boolean(selectedFacilityId && includeSharedTxns && isManagerUser(currentUser)) }
       );
-      const filteredData = isHkdSite() ? data : data.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
+      const filteredData = data.filter(t => !isVirtualDebtTransaction(t));
       setTransactions(filteredData);
     } catch (error) {
       console.error("Failed to fetch transactions", error);
@@ -568,6 +569,23 @@ const IncomeExpense: React.FC = () => {
   return (
     <>
       <FilterBar onSearch={setSearchTerm} onTimeFilterChange={handleTimeFilterChange} pageTitle={Page.ThuChi} initialFilter="Tháng này" />
+
+      {selectedFacilityId && isManagerUser(currentUser) && (
+        <div className="mb-3 flex items-center justify-end">
+          <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-gray-700 bg-white px-3 py-1.5 rounded-lg border border-gray-200 shadow-sm cursor-pointer hover:bg-gray-50">
+            <input
+              type="checkbox"
+              checked={includeSharedTxns}
+              onChange={(e) => {
+                setIncludeSharedTxns(e.target.checked);
+                setCurrentPage(1);
+              }}
+              className="h-4 w-4 rounded border-gray-300 text-[#0066cc] focus:ring-[#0052a3]"
+            />
+            <span>Kèm phiếu chung công ty (chưa gán chi nhánh)</span>
+          </label>
+        </div>
+      )}
 
       {/* Desktop Summary Cards */}
       <div className="hidden md:flex space-x-6">

@@ -38,7 +38,7 @@ const EditTransactionModal: React.FC<EditTransactionModalProps> = ({ isOpen, onC
         const fetchOptions = async () => {
             try {
                 const [p, u, a, catsIncome, catsExpense] = await Promise.all([
-                    partnerService.getPartners(),
+                    partnerService.getPartners(undefined, undefined, { includeBalances: false }),
                     userService.getUsers(),
                     accountService.getAccounts(),
                     transactionService.getCategories(TransactionType.INCOME),
@@ -46,7 +46,7 @@ const EditTransactionModal: React.FC<EditTransactionModalProps> = ({ isOpen, onC
                 ]);
                 setPartnersList(p);
                 setUsersList(u);
-                setAccountsList(a);
+                setAccountsList(a.filter(acc => acc.name !== 'TK KN' && acc.name !== 'TK Nợ NCC'));
                 setIncomeCats(catsIncome);
                 setExpenseCats(catsExpense);
             } catch (err) {

@@ -30,6 +30,7 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
     const [isOpen, setIsOpen] = useState(false);
     const [searchTerm, setSearchTerm] = useState("");
     const wrapperRef = useRef<HTMLDivElement>(null);
+    const dropdownRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
 
     // Dropdown position state for fixed positioning
@@ -38,42 +39,62 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
     // Find selected option object
     const selectedOption = options.find(opt => String(opt.id) === String(value));
 
-    // Calculate dropdown position when it opens
-    useLayoutEffect(() => {
-        if (isOpen && wrapperRef.current) {
-            const rect = wrapperRef.current.getBoundingClientRect();
-            const viewportHeight = window.innerHeight;
-            const spaceBelow = viewportHeight - rect.bottom;
-            const dropdownHeight = Math.min(240, options.length * 36 + 52); // estimate
+    const updateDropdownPosition = () => {
+        if (!wrapperRef.current) return;
+        const rect = wrapperRef.current.getBoundingClientRect();
+        const viewportHeight = window.innerHeight;
+        const viewportWidth = window.innerWidth;
+        const spaceBelow = viewportHeight - rect.bottom;
+        const dropdownHeight = Math.min(240, options.length * 36 + 52);
 
-            // Open upward if not enough space below
-            if (spaceBelow < dropdownHeight && rect.top > dropdownHeight) {
-                setDropdownStyle({
-                    position: 'fixed',
-                    bottom: viewportHeight - rect.top,
-                    left: rect.left,
-                    width: rect.width,
-                    zIndex: 9999,
-                });
-            } else {
-                setDropdownStyle({
-                    position: 'fixed',
-                    top: rect.bottom,
-                    left: rect.left,
-                    width: rect.width,
-                    zIndex: 9999,
-                });
-            }
+        // Ensure readable width even when rendered inside a narrow mobile table cell
+        const effectiveWidth = Math.min(Math.max(rect.width, 260), Math.max(200, viewportWidth - 24));
+        const clampedLeft = Math.max(12, Math.min(rect.left, viewportWidth - effectiveWidth - 12));
+
+        if (spaceBelow < dropdownHeight && rect.top > dropdownHeight) {
+            setDropdownStyle({
+                position: 'fixed',
+                bottom: viewportHeight - rect.top,
+                left: clampedLeft,
+                width: effectiveWidth,
+                zIndex: 9999,
+            });
+        } else {
+            setDropdownStyle({
+                position: 'fixed',
+                top: rect.bottom,
+                left: clampedLeft,
+                width: effectiveWidth,
+                zIndex: 9999,
+            });
         }
+    };
+
+    // Calculate dropdown position when it opens and keep aligned on scroll/resize
+    useLayoutEffect(() => {
+        if (!isOpen) return;
+        updateDropdownPosition();
+
+        const handleScrollOrResize = (e: Event) => {
+            if (dropdownRef.current && e.target instanceof Node && dropdownRef.current.contains(e.target)) {
+                return; // Ignore scrolling inside the dropdown list itself
+            }
+            updateDropdownPosition();
+        };
+
+        window.addEventListener('resize', handleScrollOrResize);
+        window.addEventListener('scroll', handleScrollOrResize, true);
+        return () => {
+            window.removeEventListener('resize', handleScrollOrResize);
+            window.removeEventListener('scroll', handleScrollOrResize, true);
+        };
     }, [isOpen, options.length]);
 
     useEffect(() => {
         // Handle clicks outside to close
         function handleClickOutside(event: MouseEvent) {
             if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
-                // Also check if click is inside the dropdown (rendered via portal-like fixed position)
-                const dropdownEl = document.getElementById('searchable-select-dropdown');
-                if (dropdownEl && dropdownEl.contains(event.target as Node)) return;
+                if (dropdownRef.current && dropdownRef.current.contains(event.target as Node)) return;
                 setIsOpen(false);
                 setSearchTerm(""); // Reset search on close
             }
@@ -82,7 +103,7 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
         return () => {
             document.removeEventListener("mousedown", handleClickOutside);
         };
-    }, [wrapperRef]);
+    }, []);
 
     // Filter options
     const filteredOptions = options.filter(opt =>
@@ -123,7 +144,7 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
 
             {isOpen && !disabled && (
                 <div
-                    id="searchable-select-dropdown"
+                    ref={dropdownRef}
                     style={dropdownStyle}
                     className="bg-white border border-gray-300 rounded-md shadow-lg max-h-60 overflow-y-auto"
                 >
@@ -143,18 +164,15 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
                         filteredOptions.map((option) => (
                             <div
                                 key={option.id}
-                                className={`px-3 py-2 text-sm cursor-pointer hover:bg-blue-50 ${String(option.id) === String(value) ? 'bg-blue-100 text-[#0066cc] font-medium' : 'text-gray-700'}`}
+                                className={`px-3 py-2 text-sm cursor-pointer hover:bg-blue-50 break-words ${String(option.id) === String(value) ? 'bg-blue-100 text-[#0066cc] font-medium' : 'text-gray-700'}`}
                                 onClick={() => handleSelect(option)}
                             >
                                 {option.name}
                             </div>
                         ))
                     ) : (
-                        <div className="px-3 py-4 text-sm text-red-600 font-bold text-center bg-red-50">
-                            KHÔNG TÌM THẤY DỮ LIỆU TRONG Ô CHỌN!<br />
-                            <span className="text-[10px] font-normal text-gray-500">
-                                Total: {options?.length || 0}, Filtered: {filteredOptions?.length || 0}, Search: "{searchTerm}"
-                            </span>
+                        <div className="px-3 py-4 text-sm text-gray-500 text-center">
+                            Không tìm thấy kết quả phù hợp
                         </div>
                     )}
                 </div>

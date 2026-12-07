@@ -49,6 +49,35 @@ export const toVnStartOfDay = (yyyyMmDd: string): string => `${yyyyMmDd}T00:00:0
 
 export const toVnEndOfDay = (yyyyMmDd: string): string => `${yyyyMmDd}T23:59:59.999+07:00`;
 
+/**
+ * Normalizes a plain YYYY-MM-DD lower bound into VN start-of-day TIMESTAMPTZ
+ * (`YYYY-MM-DDT00:00:00+07:00`) while passing full ISO timestamps through unchanged.
+ */
+export const normalizeDbStartDate = (dateStr?: string | null): string | undefined => {
+    if (!dateStr) return undefined;
+    const trimmed = dateStr.trim();
+    if (!trimmed) return undefined;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        return toVnStartOfDay(trimmed);
+    }
+    return trimmed;
+};
+
+/**
+ * Normalizes a plain YYYY-MM-DD upper bound into VN end-of-day TIMESTAMPTZ
+ * (`YYYY-MM-DDT23:59:59.999+07:00`) so non-midnight TIMESTAMPTZ rows on the end date
+ * are never silently excluded by PostgreSQL's `<= 'YYYY-MM-DD 00:00:00+00'` cast.
+ */
+export const normalizeDbEndDate = (dateStr?: string | null): string | undefined => {
+    if (!dateStr) return undefined;
+    const trimmed = dateStr.trim();
+    if (!trimmed) return undefined;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        return toVnEndOfDay(trimmed);
+    }
+    return trimmed;
+};
+
 export const getTodayYYYYMMDD = (now: Date = new Date()): string => formatDateToYYYYMMDD(now);
 
 export interface TimeFilterDateRange {

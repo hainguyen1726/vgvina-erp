@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import FilterBar from '../components/ui/FilterBar';
 import { formatDate, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import { FinancialTransaction, TransactionType } from '../types';
 import { ArrowUpIcon, ChevronDownIcon, ArrowsUpDownIcon, EditIcon, DeleteIcon, ChevronLeftIcon, ChevronRightIcon, ExportIcon } from '../components/icons/Icons';
 import EditTransactionModal from '../components/modals/EditTransactionModal';
@@ -156,14 +157,14 @@ const ReportDuplicates: React.FC = () => {
   const fetchTransactions = async () => {
     try {
       setLoading(true);
-      const employeeIdFilter = !isManagerUser(currentUser) ? currentUser?.id : undefined;
+      const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'finance');
       const data = await transactionService.getTransactions(
         'All',
         undefined,
         selectedFacilityId || undefined,
         employeeIdFilter
       );
-      setTransactions(data.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC'));
+      setTransactions(data.filter(t => !isVirtualDebtTransaction(t)));
     } catch (error) {
       console.error("Failed to fetch transactions", error);
       showNotification("Không thể tải danh sách giao dịch", "error");
@@ -287,7 +288,7 @@ const ReportDuplicates: React.FC = () => {
 
   return (
     <>
-      <FilterBar onSearch={() => { }} onTimeFilterChange={handleTimeFilterChange} pageTitle="Báo cáo Trùng lặp" backPath="/bao-cao" />
+      <FilterBar hideSearch onTimeFilterChange={handleTimeFilterChange} pageTitle="Báo cáo Trùng lặp" backPath="/bao-cao" />
       <div className="p-4 sm:p-6 bg-white rounded-lg shadow-sm">
         {loading ? (
           <div className="flex justify-center items-center h-48">

@@ -18,7 +18,7 @@ import SearchableSelect from '../components/ui/SearchableSelect';
 import SearchableMultiSelect from '../components/ui/SearchableMultiSelect';
 import PrintVoucherTemplate from '../components/print/PrintVoucherTemplate';
 import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
 import GlobalConfirmationModal from '../components/modals/ConfirmationModal';
 import { RecordHistoryModal } from '../components/modals/RecordHistoryModal';
 
@@ -147,7 +147,7 @@ const DetailModal = ({ item, onClose, onConfirm, onEditClick, onDeleteClick, can
                             </table>
                         </div>
                     </div>
-                    <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+                    <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                         {isAdmin && (
                             <button 
                                 onClick={() => setShowHistory(true)} 
@@ -533,8 +533,7 @@ const ReportInternalTransfer: React.FC = () => {
     const fetchVouchers = async () => {
         try {
             setLoading(true);
-            const isAdmin = isManagerUser(currentUser);
-            const employeeIdFilter = !isAdmin ? currentUser?.id : undefined;
+            const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'warehouse');
             const data = await orderService.getInternalTransfers(selectedFacilityId || undefined, employeeIdFilter);
             setVouchers(data as any[]);
 

@@ -84,7 +84,7 @@ const More: React.FC = () => {
 
     return (
         <>
-            <FilterBar onSearch={() => { }} onTimeFilterChange={() => { }} pageTitle="Khác" />
+            <FilterBar hideSearch hideTimeFilter pageTitle="Khác" />
             <div className="space-y-6">
                 {sections.map(section => (
                     <div key={section.title} className="bg-white p-4 rounded-lg shadow-sm">

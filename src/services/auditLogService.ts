@@ -34,13 +34,17 @@ export const auditLogService = {
                 query = query.gte('created_at', `${filters.dateFrom}T00:00:00+07:00`);
             }
             if (filters.dateTo) {
-                query = query.lte('created_at', `${filters.dateTo}T23:59:59+07:00`);
+                query = query.lte('created_at', `${filters.dateTo}T23:59:59.999+07:00`);
             }
         }
 
+        const hasDateOrObjectFilter = Boolean(
+            filters && (filters.dateFrom || filters.dateTo || (filters.objectType && filters.objectType !== 'all') || (filters.user && filters.user !== 'all'))
+        );
+
         const { data, error } = await query
             .order('created_at', { ascending: false })
-            .limit(5000); // Increased limit to 5000 for longer history
+            .limit(hasDateOrObjectFilter ? 2000 : 500);
 
         if (error) {
             console.error('Error fetching audit logs:', error);

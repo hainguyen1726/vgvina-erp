@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import { isHkdSite } from '../src/utils/tenant';
 import FilterBar from '../components/ui/FilterBar';
 import { FinancialTransaction, TransactionType } from '../types';
@@ -204,15 +205,13 @@ const ReportIncomeExpenseCategory: React.FC = () => {
   const fetchData = async () => {
     try {
       setLoading(true);
-      const employeeIdFilter = !isManagerUser(currentUser) ? currentUser?.id : undefined;
+      const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'finance');
       const [transactionsData, accountsData] = await Promise.all([
         transactionService.getTransactions('All', undefined, undefined, employeeIdFilter),
         accountService.getAccounts()
       ]);
       // Exclude virtual debt accounts so credit sales aren't double-counted in cashflow report
-      const cashOnlyTxns = isHkdSite()
-        ? transactionsData.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC')
-        : transactionsData.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
+      const cashOnlyTxns = transactionsData.filter(t => !isVirtualDebtTransaction(t));
       setTransactions(cashOnlyTxns);
       setAdminAccounts(accountsData);
     } catch (error) {

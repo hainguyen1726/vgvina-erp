@@ -63,7 +63,7 @@ const UserDetailModal: React.FC<UserDetailModalProps> = ({ member, onClose, onEd
             <p className="text-gray-800 col-span-2">{member.facility_name}</p>
           </div>
         </div>
-        <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+        <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
           <button onClick={() => onPasswordReset(member)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-yellow-50 text-yellow-700 border border-yellow-200 rounded-lg hover:bg-yellow-100">
             Đổi mật khẩu
           </button>

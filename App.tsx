@@ -2,7 +2,6 @@ import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { supabase } from './src/supabaseClient';
 import Layout from './components/layout/Layout';
-import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import { BranchProvider, useBranch } from './contexts/BranchContext';
@@ -12,6 +11,8 @@ import Notification from './components/ui/Notification';
 import ErrorBoundary from './components/ui/ErrorBoundary';
 import { isHkdSite } from './src/utils/tenant';
 import { isAdminUser, hasAnyCreateVoucherPermission } from './src/utils/rbac';
+
+const Dashboard = React.lazy(() => import('./pages/Dashboard'));
 
 const IncomeExpense = React.lazy(() => import('./pages/IncomeExpense'));
 const Warehouse = React.lazy(() => import('./pages/Warehouse'));

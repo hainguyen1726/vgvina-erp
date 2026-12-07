@@ -6,14 +6,24 @@ import { useNotification } from '../../contexts/NotificationContext';
 import { formatDateToYYYYMMDD, getTimeFilterDateRange } from '../../src/utils/dateUtils';
 
 interface FilterBarProps {
-  onSearch: (query: string) => void;
-  onTimeFilterChange: (filter: string, dates?: { from: Date; to: Date }) => void;
+  onSearch?: (query: string) => void;
+  onTimeFilterChange?: (filter: string, dates?: { from: Date; to: Date }) => void;
   pageTitle: string;
   backPath?: string;
   initialFilter?: string;
+  hideSearch?: boolean;
+  hideTimeFilter?: boolean;
 }
 
-const FilterBar: React.FC<FilterBarProps> = ({ onSearch, onTimeFilterChange, pageTitle, backPath, initialFilter }) => {
+const FilterBar: React.FC<FilterBarProps> = ({
+  onSearch,
+  onTimeFilterChange,
+  pageTitle,
+  backPath,
+  initialFilter,
+  hideSearch = false,
+  hideTimeFilter = false,
+}) => {
   const { showNotification } = useNotification();
   const navigate = useNavigate();
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -22,6 +32,9 @@ const FilterBar: React.FC<FilterBarProps> = ({ onSearch, onTimeFilterChange, pag
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [customDates, setCustomDates] = useState<{ from: string, to: string }>({ from: '', to: '' });
   const [isMobileSearchVisible, setIsMobileSearchVisible] = useState(false);
+
+  const showSearch = !hideSearch && Boolean(onSearch);
+  const showTimeFilter = !hideTimeFilter && Boolean(onTimeFilterChange);
 
 
   const timeOptions = [
@@ -59,6 +72,7 @@ const FilterBar: React.FC<FilterBarProps> = ({ onSearch, onTimeFilterChange, pag
   const handleTimeSelect = (option: string) => {
     setSelectedTimeFilter(option);
     setIsDropdownOpen(false);
+    if (!onTimeFilterChange) return;
     if (option === 'Tùy chọn') {
       const today = formatDateToYYYYMMDD(new Date());
       setCustomDates({ from: today, to: today });
@@ -75,6 +89,7 @@ const FilterBar: React.FC<FilterBarProps> = ({ onSearch, onTimeFilterChange, pag
   };
 
   const handleCustomDateApply = () => {
+    if (!onTimeFilterChange) return;
     if (customDates.from && customDates.to) {
       const [fromY, fromM, fromD] = customDates.from.split('-').map(Number);
       const [toY, toM, toD] = customDates.to.split('-').map(Number);
@@ -99,119 +114,132 @@ const FilterBar: React.FC<FilterBarProps> = ({ onSearch, onTimeFilterChange, pag
 
   return (
     <div className="relative sticky top-[var(--header-height)] transition-all duration-300 bg-gray-100/95 backdrop-blur-sm py-3 z-20 mb-4">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           {backPath && (
-            <button onClick={handleBack} className="p-2 rounded-full hover:bg-gray-200 transition-colors cursor-pointer" aria-label="Quay lại">
+            <button onClick={handleBack} className="p-2 rounded-full hover:bg-gray-200 transition-colors cursor-pointer flex-shrink-0" aria-label="Quay lại">
               <ChevronLeftIcon />
             </button>
           )}
-          <h1 className="text-xl md:text-2xl font-bold text-gray-800">{pageTitle}</h1>
+          <h1 className="text-lg sm:text-xl md:text-2xl font-bold text-gray-800 truncate">{pageTitle}</h1>
         </div>
-        <div className="flex items-center space-x-2">
-          {/* Nút lọc nhanh thời gian cho màn hình máy tính (Desktop) */}
-          <div className="hidden md:flex items-center space-x-1.5 bg-white p-1.5 rounded-lg border border-gray-300 shadow-sm">
-            {timeOptions.map((option) => (
-              <button
-                key={option}
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleTimeSelect(option);
-                }}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all duration-200 cursor-pointer ${
-                  selectedTimeFilter === option
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
-                }`}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-
-          {/* Dropdown chọn thời gian cho màn hình nhỏ (Mobile) */}
-          <div className="relative md:hidden" ref={dropdownRef}>
-            <button
-              onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-              className="flex items-center justify-between w-36 px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#0066cc]"
-            >
-              <span className="flex items-center">
-                <CalendarIcon className="mr-2" />
-                {selectedTimeFilter}
-              </span>
-              <ChevronDownIcon />
-            </button>
-            {isDropdownOpen && (
-              <div className="absolute right-0 mt-2 w-48 bg-white border border-gray-200 rounded-md shadow-lg z-30">
-                <ul className="py-1">
+        {(showTimeFilter || showSearch) && (
+          <div className="flex items-center gap-2 flex-shrink-0">
+            {showTimeFilter && (
+              <>
+                {/* Nút lọc nhanh thời gian cho màn hình rộng (Wide Desktop >= 1536px) */}
+                <div className="hidden 2xl:flex items-center space-x-1 bg-white p-1.5 rounded-lg border border-gray-300 shadow-sm">
                   {timeOptions.map((option) => (
-                    <li key={option}>
-                      <a
-                        href="#"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          handleTimeSelect(option);
-                        }}
-                        className="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 font-medium"
-                      >
-                        {option}
-                      </a>
-                    </li>
+                    <button
+                      key={option}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleTimeSelect(option);
+                      }}
+                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-all duration-200 cursor-pointer whitespace-nowrap ${
+                        selectedTimeFilter === option
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                      }`}
+                    >
+                      {option}
+                    </button>
                   ))}
-                </ul>
-              </div>
+                </div>
+
+                {/* Dropdown chọn thời gian gọn gàng cho Mobile, Tablet & Laptop (< 1536px) */}
+                <div className="relative 2xl:hidden" ref={dropdownRef}>
+                  <button
+                    onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+                    className="flex items-center justify-between w-36 sm:w-40 px-3 py-2 text-xs sm:text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#0066cc]"
+                  >
+                    <span className="flex items-center truncate">
+                      <CalendarIcon className="mr-1.5 flex-shrink-0" />
+                      <span className="truncate">{selectedTimeFilter}</span>
+                    </span>
+                    <ChevronDownIcon className="ml-1 flex-shrink-0" />
+                  </button>
+                  {isDropdownOpen && (
+                    <div className="absolute right-0 mt-2 w-48 bg-white border border-gray-200 rounded-md shadow-lg z-30 max-h-80 overflow-y-auto">
+                      <ul className="py-1">
+                        {timeOptions.map((option) => (
+                          <li key={option}>
+                            <a
+                              href="#"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                handleTimeSelect(option);
+                              }}
+                              className={`block px-4 py-2 text-sm hover:bg-gray-100 font-medium ${
+                                selectedTimeFilter === option ? 'bg-blue-50 text-[#0066cc]' : 'text-gray-700'
+                              }`}
+                            >
+                              {option}
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {showSearch && (
+              <>
+                {/* Desktop Search */}
+                <div className="relative hidden md:block">
+                  <input
+                    type="text"
+                    placeholder="Tìm kiếm..."
+                    onChange={(e) => onSearch?.(e.target.value)}
+                    className="w-52 lg:w-64 pl-10 pr-4 py-2 text-sm border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-[#0066cc]"
+                  />
+                  <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none">
+                    <SearchIcon />
+                  </div>
+                </div>
+                {/* Mobile Search Icon */}
+                <div className="relative md:hidden">
+                  <button
+                    onClick={() => setIsMobileSearchVisible(true)}
+                    className="p-2 bg-white border border-gray-300 rounded-md shadow-sm"
+                    aria-label="Tìm kiếm"
+                  >
+                    <SearchIcon />
+                  </button>
+                </div>
+              </>
             )}
           </div>
-          {/* Desktop Search */}
-          <div className="relative hidden md:block">
-            <input
-              type="text"
-              placeholder="Tìm kiếm..."
-              onChange={(e) => onSearch(e.target.value)}
-              className="w-64 pl-10 pr-4 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#0066cc]"
-            />
-            <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none">
-              <SearchIcon />
-            </div>
-          </div>
-          {/* Mobile Search Icon */}
-          <div className="relative md:hidden">
-            <button
-              onClick={() => setIsMobileSearchVisible(true)}
-              className="p-2.5 bg-white border border-gray-300 rounded-md shadow-sm"
-              aria-label="Tìm kiếm"
-            >
-              <SearchIcon />
-            </button>
-          </div>
-        </div>
+        )}
       </div>
-      {isCustomRangeVisible && (
-        <div className="mt-2 p-4 bg-white border rounded-md shadow-sm flex items-center space-x-4 justify-end">
-          <div className="flex items-center space-x-2">
-            <label htmlFor="from-date" className="text-sm font-medium text-gray-700">Từ</label>
-            <input type="date" id="from-date" value={customDates.from} onChange={e => setCustomDates({ ...customDates, from: e.target.value })} className="w-40 px-3 py-1.5 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-[#0066cc]" />
+      {showTimeFilter && isCustomRangeVisible && (
+        <div className="mt-2 p-3 sm:p-4 bg-white border rounded-md shadow-sm flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-4 sm:justify-end">
+          <div className="flex items-center gap-2">
+            <label htmlFor="from-date" className="text-sm font-medium text-gray-700 w-8 sm:w-auto">Từ</label>
+            <input type="date" id="from-date" value={customDates.from} onChange={e => setCustomDates({ ...customDates, from: e.target.value })} className="flex-1 sm:w-40 px-3 py-1.5 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-[#0066cc]" />
           </div>
-          <div className="flex items-center space-x-2">
-            <label htmlFor="to-date" className="text-sm font-medium text-gray-700">Đến</label>
-            <input type="date" id="to-date" value={customDates.to} onChange={e => setCustomDates({ ...customDates, to: e.target.value })} className="w-40 px-3 py-1.5 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-[#0066cc]" />
+          <div className="flex items-center gap-2">
+            <label htmlFor="to-date" className="text-sm font-medium text-gray-700 w-8 sm:w-auto">Đến</label>
+            <input type="date" id="to-date" value={customDates.to} onChange={e => setCustomDates({ ...customDates, to: e.target.value })} className="flex-1 sm:w-40 px-3 py-1.5 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-[#0066cc]" />
           </div>
           <button
             onClick={handleCustomDateApply}
-            className="px-4 py-1.5 text-sm font-medium text-white bg-[#0066cc] rounded-md hover:bg-[#0052a3] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#0066cc]"
+            className="w-full sm:w-auto px-4 py-2 sm:py-1.5 text-sm font-medium text-white bg-[#0066cc] rounded-md hover:bg-[#0052a3] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#0066cc]"
           >
             Áp dụng
           </button>
         </div>
       )}
       {/* Mobile Search Input Overlay */}
-      {isMobileSearchVisible && (
+      {showSearch && isMobileSearchVisible && (
         <div className="absolute inset-0 bg-gray-100 p-2 z-10 flex items-center gap-2">
           <div className="relative flex-grow">
             <input
               type="text"
               placeholder="Tìm kiếm..."
-              onChange={(e) => onSearch(e.target.value)}
+              onChange={(e) => onSearch?.(e.target.value)}
               className="w-full pl-10 pr-4 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#0066cc]"
               autoFocus
             />
@@ -219,7 +247,13 @@ const FilterBar: React.FC<FilterBarProps> = ({ onSearch, onTimeFilterChange, pag
               <SearchIcon />
             </div>
           </div>
-          <button onClick={() => setIsMobileSearchVisible(false)} className="text-sm font-medium text-gray-700 px-3">
+          <button
+            onClick={() => {
+              onSearch?.('');
+              setIsMobileSearchVisible(false);
+            }}
+            className="text-sm font-medium text-gray-700 px-3"
+          >
             Hủy
           </button>
         </div>

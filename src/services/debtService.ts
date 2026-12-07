@@ -2,38 +2,25 @@ import { supabase } from '../supabaseClient';
 import { Debt } from '../../types';
 import { accountService } from './accountService';
 import { computeFifoDebtReconciliation, OrderSnapshot, PaymentCredit } from '../utils/debtReconcileCore';
+import { matchesAssignedEmployee } from '../utils/dataVisibilityCore';
 
 export const debtService = {
     async getDebts(facilityId?: string, employeeId?: number, options?: { unpaidOnly?: boolean }): Promise<Debt[]> {
         let query = supabase
             .from('vgvina_debt_transactions')
-            .select(
-                employeeId
-                    ? `
-                        *,
-                        partner:partner_id ( name ),
-                        facility:facility_id ( name ),
-                        assignees:vgvina_debt_assignees!inner (
-                            employee:employee_id ( id, full_name )
-                        )
-                    `
-                    : `
-                        *,
-                        partner:partner_id ( name ),
-                        facility:facility_id ( name ),
-                        assignees:vgvina_debt_assignees (
-                            employee:employee_id ( id, full_name )
-                        )
-                    `
-            )
+            .select(`
+                *,
+                partner:partner_id ( name ),
+                facility:facility_id ( name ),
+                assignees:vgvina_debt_assignees (
+                    employee_id,
+                    employee:employee_id ( id, full_name )
+                )
+            `)
             .order('due_date', { ascending: true });
 
         if (facilityId) {
             query = query.eq('facility_id', facilityId);
-        }
-
-        if (employeeId) {
-            query = query.eq('vgvina_debt_assignees.employee_id', employeeId);
         }
 
         if (options?.unpaidOnly) {
@@ -47,14 +34,18 @@ export const debtService = {
             throw error;
         }
 
-        return data.map((d: any) => ({
+        const filtered = employeeId
+            ? (data || []).filter((d: any) => matchesAssignedEmployee(d, employeeId))
+            : (data || []);
+
+        return filtered.map((d: any) => ({
             id: d.id,
             partner_id: d.partner_id,
             partner_name: d.partner?.name,
             amount: d.amount,
             due_date: d.due_date || d.created_at,
             status: d.status,
-            assigned_user_ids: (d.assignees || []).map((a: any) => String(a.employee?.id)),
+            assigned_user_ids: (d.assignees || []).map((a: any) => String(a.employee?.id ?? a.employee_id)).filter(Boolean),
             assigned_user_names: (d.assignees || []).map((a: any) => a.employee?.full_name).filter(Boolean),
             type: d.type,
             facility_name: d.facility?.name || d.facility_id

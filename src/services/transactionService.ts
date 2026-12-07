@@ -4,6 +4,8 @@ import { debtService } from './debtService';
 import { accountService } from './accountService';
 import { fetchAllRows } from '../utils/supabasePagination';
 import { computeTransactionUpdateDeltas } from '../utils/transactionBalanceCore';
+import { normalizeDbStartDate, normalizeDbEndDate } from '../utils/dateUtils';
+import { matchesAssignedEmployee, isVirtualDebtTransaction } from '../utils/dataVisibilityCore';
 
 export const transactionService = {
     async revertDebtTransactions(partnerId: string, type: 'INCOME' | 'EXPENSE', amount: number) {
@@ -131,32 +133,24 @@ export const transactionService = {
         partnerId?: string,
         startDate?: string,
         endDate?: string,
-        partnerType?: 'CUSTOMER' | 'SUPPLIER'
+        partnerType?: 'CUSTOMER' | 'SUPPLIER',
+        options?: { includeNullFacility?: boolean }
     ): Promise<FinancialTransaction[]> {
+        const dbStart = normalizeDbStartDate(startDate);
+        const dbEnd = normalizeDbEndDate(endDate);
+
         let query = supabase.from('vgvina_financial_transactions')
-            .select(
-                employeeId
-                    ? `
-                        *,
-                        partner:partner_id ( id, name, type ),
-                        facility:facility_id ( name ),
-                        category:category_id ( name ),
-                        account:account_id ( name ),
-                        assignees:vgvina_transaction_assignees!inner (
-                            employee:employee_id ( id, full_name )
-                        )
-                    `
-                    : `
-                        *,
-                        partner:partner_id ( id, name, type ),
-                        facility:facility_id ( name ),
-                        category:category_id ( name ),
-                        account:account_id ( name ),
-                        assignees:vgvina_transaction_assignees (
-                            employee:employee_id ( id, full_name )
-                        )
-                    `
-            )
+            .select(`
+                *,
+                partner:partner_id ( id, name, type ),
+                facility:facility_id ( name ),
+                category:category_id ( name ),
+                account:account_id ( name ),
+                assignees:vgvina_transaction_assignees (
+                    employee_id,
+                    employee:employee_id ( id, full_name )
+                )
+            `)
             .order('transaction_date', { ascending: false });
 
         if (type && type !== 'All') {
@@ -168,24 +162,23 @@ export const transactionService = {
         }
 
         if (facilityId) {
-            query = query.eq('facility_id', facilityId);
+            if (options?.includeNullFacility) {
+                query = query.or(`facility_id.eq.${facilityId},facility_id.is.null`);
+            } else {
+                query = query.eq('facility_id', facilityId);
+            }
         }
 
         if (partnerId) {
             query = query.eq('partner_id', partnerId);
         }
 
-        if (employeeId) {
-            // Filter transactions where employeeId is in the assignees list
-            query = query.filter('vgvina_transaction_assignees.employee_id', 'eq', employeeId);
+        if (dbStart) {
+            query = query.gte('transaction_date', dbStart);
         }
 
-        if (startDate) {
-            query = query.gte('transaction_date', startDate);
-        }
-
-        if (endDate) {
-            query = query.lte('transaction_date', endDate);
+        if (dbEnd) {
+            query = query.lte('transaction_date', dbEnd);
         }
 
         const { data, error } = await query;
@@ -196,6 +189,9 @@ export const transactionService = {
         }
 
         let filteredData = data || [];
+        if (employeeId) {
+            filteredData = filteredData.filter((item: any) => matchesAssignedEmployee(item, employeeId));
+        }
         if (partnerType) {
             filteredData = filteredData.filter((item: any) => item.partner && item.partner.type === partnerType);
         }
@@ -203,7 +199,7 @@ export const transactionService = {
         return filteredData.map((item: any) => {
             const assignees = item.assignees || [];
             const employee_names = assignees.map((a: any) => a.employee?.full_name).filter(Boolean);
-            const employee_ids = assignees.map((a: any) => String(a.employee?.id)).filter(Boolean);
+            const employee_ids = assignees.map((a: any) => String(a.employee?.id ?? a.employee_id)).filter(Boolean);
 
             return {
                 id: item.id,
@@ -220,6 +216,7 @@ export const transactionService = {
                 employee_names: employee_names,
                 accountId: item.account_id,
                 account_name: item.account?.name || 'N/A',
+                facility_id: item.facility_id || undefined,
                 facility_name: item.facility?.name || '',
             };
         });
@@ -467,24 +464,24 @@ export const transactionService = {
         fromDate?: string;
         toDate?: string;
     }) {
+        const dbFrom = normalizeDbStartDate(filters.fromDate);
+        const dbTo = normalizeDbEndDate(filters.toDate);
+
         const data = await fetchAllRows<any>((from, to) => {
             let query = supabase
                 .from('vgvina_financial_transactions')
-                .select('amount, type, partner_id, account:account_id(name)')
+                .select('code, amount, type, partner_id, account:account_id(name)')
                 .order('id', { ascending: true })
                 .range(from, to);
 
             if (filters.partnerId) query = query.eq('partner_id', filters.partnerId);
             if (filters.facilityId && filters.facilityId !== 'all') query = query.eq('facility_id', filters.facilityId);
-            if (filters.fromDate) query = query.gte('transaction_date', filters.fromDate);
-            if (filters.toDate) query = query.lte('transaction_date', filters.toDate);
+            if (dbFrom) query = query.gte('transaction_date', dbFrom);
+            if (dbTo) query = query.lte('transaction_date', dbTo);
             return query;
         });
 
-        const realTxns = data.filter((t: any) => {
-            const accName = (t.account as any)?.name;
-            return accName !== 'TK KN' && accName !== 'TK Nợ NCC';
-        });
+        const realTxns = data.filter((t: any) => !isVirtualDebtTransaction(t));
 
         const income = realTxns
             .filter(t => t.type === TransactionType.INCOME)

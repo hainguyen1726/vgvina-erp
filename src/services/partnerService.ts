@@ -1,9 +1,19 @@
 import { supabase } from '../supabaseClient';
 import { Partner, PartnerType } from '../../types';
 import { fetchAllRows } from '../utils/supabasePagination';
+import { normalizeDbEndDate } from '../utils/dateUtils';
+import {
+    matchesPartnerFacilityFilter,
+    isVirtualDebtTransaction,
+    splitStatementOpeningBalance
+} from '../utils/dataVisibilityCore';
 
 export const partnerService = {
-    async getPartners(type?: PartnerType, facilityId?: string): Promise<Partner[]> {
+    async getPartners(
+        type?: PartnerType,
+        facilityId?: string,
+        options?: { includeBalances?: boolean }
+    ): Promise<Partner[]> {
         let query = supabase.from('vgvina_partners').select(`
             *,
             facilities:vgvina_partner_facilities(facility_id),
@@ -14,25 +24,34 @@ export const partnerService = {
             query = query.eq('type', type);
         }
 
-        // Filter by facility if specified
-        // Note: For multi-facility, we need to check if ANY of the partner's facilities match
-        if (facilityId) {
-            const { data: partnerIds } = await supabase
-                .from('vgvina_partner_facilities')
-                .select('partner_id')
-                .eq('facility_id', facilityId);
-
-            if (partnerIds) {
-                query = query.in('id', partnerIds.map(p => p.partner_id));
-            } else {
-                return []; // No partners in this facility
-            }
-        }
-
-        const { data, error } = await query;
+        const { data: rawData, error } = await query;
         if (error) {
             console.error('Error fetching partners:', error);
             throw error;
+        }
+
+        // Keep branch-assigned partners AND company-wide partners (zero rows in vgvina_partner_facilities)
+        const data = facilityId
+            ? (rawData || []).filter((item: any) => matchesPartnerFacilityFilter(item.facilities, facilityId))
+            : (rawData || []);
+
+        if (options?.includeBalances === false) {
+            return data.map((item: any) => ({
+                id: item.id,
+                name: item.name,
+                type: item.type as PartnerType,
+                tax_code: item.tax_code,
+                address: item.address,
+                phone: item.phone,
+                email: item.email,
+                assigned_user_ids: item.users?.map((u: any) => String(u.user_id)) || [],
+                assigned_user_id: item.assigned_user_id ? String(item.assigned_user_id) : undefined,
+                facility_ids: item.facilities?.map((f: any) => f.facility_id) || [],
+                balance: 0,
+                totalBalance: 0,
+                payment_term: item.payment_term,
+                payment_due_days: item.payment_due_days
+            }));
         }
 
         // Calculate partner balances matching getPartnerStatement 100% (paginated + COMPLETED/DELIVERED only)
@@ -56,7 +75,7 @@ export const partnerService = {
             fetchAllRows<any>((from, to) =>
                 supabase
                     .from('vgvina_financial_transactions')
-                    .select('partner_id, amount, type, account:account_id(name), facility_id')
+                    .select('id, partner_id, amount, type, account:account_id(name), facility_id')
                     .order('id', { ascending: true })
                     .range(from, to)
             ),
@@ -99,8 +118,7 @@ export const partnerService = {
             if (!t.partner_id) return;
             const p = partnerMap.get(t.partner_id);
             if (!p) return;
-            const accName = (t.account as any)?.name;
-            if (accName === 'TK KN' || accName === 'TK Nợ NCC') return;
+            if (isVirtualDebtTransaction(t)) return;
 
             const amt = Number(t.amount) || 0;
             if (p.type === 'CUSTOMER') {
@@ -350,11 +368,14 @@ export const partnerService = {
         if (facilityId) allPurchaseIdsQuery = allPurchaseIdsQuery.eq('facility_id', facilityId);
 
         // 3. Fetch Financial Transactions (decrease debt)
+        // Include company-wide bank payments (facility_id IS NULL) so branch statements don't hide centralized payments
         let txnQuery = supabase
             .from('vgvina_financial_transactions')
             .select('id, code, transaction_date, amount, type, description, account:account_id ( name )')
             .eq('partner_id', partnerId);
-        if (facilityId) txnQuery = txnQuery.eq('facility_id', facilityId);
+        if (facilityId) {
+            txnQuery = txnQuery.or(`facility_id.eq.${facilityId},facility_id.is.null`);
+        }
 
         // 4. Fetch Return Vouchers (decrease debt)
         let returnQuery = supabase
@@ -365,18 +386,13 @@ export const partnerService = {
             `)
             .in('status', ['COMPLETED', 'APPROVED']);
 
-        // Apply date filters if provided
-        if (fromDate) {
-            salesQuery = salesQuery.gte('order_date', fromDate);
-            purchaseQuery = purchaseQuery.gte('order_date', fromDate);
-            txnQuery = txnQuery.gte('transaction_date', fromDate);
-            returnQuery = returnQuery.gte('return_date', fromDate);
-        }
-        if (toDate) {
-            salesQuery = salesQuery.lte('order_date', toDate);
-            purchaseQuery = purchaseQuery.lte('order_date', toDate);
-            txnQuery = txnQuery.lte('transaction_date', toDate);
-            returnQuery = returnQuery.lte('return_date', toDate);
+        // Apply only upper bound in SQL so pre-period movements are accumulated into Opening Balance accurately
+        const dbToDate = normalizeDbEndDate(toDate);
+        if (dbToDate) {
+            salesQuery = salesQuery.lte('order_date', dbToDate);
+            purchaseQuery = purchaseQuery.lte('order_date', dbToDate);
+            txnQuery = txnQuery.lte('transaction_date', dbToDate);
+            returnQuery = returnQuery.lte('return_date', dbToDate);
         }
 
         const [sales, purchases, txns, returns, allSalesIdsRes, allPurchaseIdsRes] = await Promise.all([
@@ -449,7 +465,7 @@ export const partnerService = {
                 notes: p.notes
             })),
             ...(txns.data || [])
-                .filter(t => (t.account as any)?.name !== 'TK KN' && (t.account as any)?.name !== 'TK Nợ NCC')
+                .filter(t => !isVirtualDebtTransaction(t))
                 .map(t => {
                     let increase = 0;
                     let decrease = 0;
@@ -481,10 +497,11 @@ export const partnerService = {
             ...returnsActivities
         ];
 
-        // Sort by date
+        // Sort chronologically and split pre-period movements into Opening Balance when fromDate is active
         activities.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-        return activities;
+        const { activities: periodWithOpening } = splitStatementOpeningBalance(activities, fromDate, toDate);
+        return periodWithOpening;
     },
 
     async transferPartner(partnerId: string, toUserId: string, reason: string, currentUserId: string): Promise<void> {

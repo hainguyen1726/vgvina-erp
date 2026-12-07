@@ -63,7 +63,7 @@ export const DebtWarning: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, [selectedFacilityId]);
+  }, [selectedFacilityId, currentUser]);
 
   const fetchData = async () => {
     try {

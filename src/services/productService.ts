@@ -1,6 +1,7 @@
 import { supabase } from '../supabaseClient';
 import { Product } from '../../types';
 import { fetchAllRows } from '../utils/supabasePagination';
+import { normalizeDbStartDate, normalizeDbEndDate } from '../utils/dateUtils';
 import {
     computeInventorySummary,
     computeProductSalesReport,
@@ -412,6 +413,9 @@ export const productService = {
     },
 
     async getProductSalesReport(startDate?: string, endDate?: string, facilityId?: string) {
+        const dbStart = normalizeDbStartDate(startDate);
+        const dbEnd = normalizeDbEndDate(endDate);
+
         const [salesItems, retItems, purchaseItems] = await Promise.all([
             fetchAllRows<any>((from, to) => {
                 let query = supabase
@@ -426,8 +430,8 @@ export const productService = {
                     .order('id', { ascending: true })
                     .range(from, to);
 
-                if (startDate) query = query.gte('order.order_date', startDate);
-                if (endDate) query = query.lte('order.order_date', endDate);
+                if (dbStart) query = query.gte('order.order_date', dbStart);
+                if (dbEnd) query = query.lte('order.order_date', dbEnd);
                 if (facilityId) query = query.eq('order.facility_id', facilityId);
                 return query;
             }),
@@ -444,8 +448,8 @@ export const productService = {
                     .order('id', { ascending: true })
                     .range(from, to);
 
-                if (startDate) retQuery = retQuery.gte('voucher.return_date', startDate);
-                if (endDate) retQuery = retQuery.lte('voucher.return_date', endDate);
+                if (dbStart) retQuery = retQuery.gte('voucher.return_date', dbStart);
+                if (dbEnd) retQuery = retQuery.lte('voucher.return_date', dbEnd);
                 return retQuery;
             }),
             fetchAllRows<any>((from, to) =>

@@ -80,7 +80,7 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotificati
                         </div>
                     )}
                 </div>
-                <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
+                <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                     <button onClick={handleExport} className="flex items-center sm:gap-1.5 p-2.5 sm:px-4 sm:py-2 text-sm font-medium bg-green-100 text-green-700 border border-green-200 rounded-lg hover:bg-green-200">
                         <ExportIcon className="w-4 h-4" />
                         <span className="hidden sm:inline">Xuất file</span>
@@ -262,7 +262,7 @@ export const AdminAccountDetail: React.FC = () => {
             try {
                 setLoading(true);
                 // Fetch account details (we need a getAccountById or just filter from all)
-                const accounts = await accountService.getAccounts();
+                const accounts = await accountService.getAccounts({ includeFlowTotals: true });
                 const foundAccount = accounts.find(a => a.id === accountId);
                 setAccount(foundAccount || null);
 
@@ -377,7 +377,7 @@ export const AdminAccountDetail: React.FC = () => {
             await transactionService.deleteTransaction(target.id);
             setTransactionsData(prev => prev.filter(t => t.id !== target.id));
             if (accountId) {
-                const accounts = await accountService.getAccounts();
+                const accounts = await accountService.getAccounts({ includeFlowTotals: true });
                 const updated = accounts.find(a => a.id === accountId);
                 if (updated) setAccount(updated);
             }
