@@ -9,7 +9,7 @@ import { DonHangIcon, ThuChiIcon, ExportIcon, ArrowUpIcon, ChevronDownIcon, Arro
 import { useNotification } from '../contexts/NotificationContext';
 import { useBranch } from '../contexts/BranchContext';
 import { excelUtils } from '../src/utils/excelUtils';
-import { formatDateToYYYYMMDD } from '../src/utils/dateUtils';
+import { formatDateToYYYYMMDD, getTimeFilterDateRange } from '../src/utils/dateUtils';
 import ProductMovementModal from '../components/modals/ProductMovementModal';
 
 const allColumns = [
@@ -79,67 +79,12 @@ const ReportProductSales: React.FC = () => {
     };
 
     const handleTimeFilterChange = (filter: string, dates?: { from: Date; to: Date }) => {
-        if (filter === 'All time') {
+        const range = getTimeFilterDateRange(filter, dates);
+        if (!range.fromStr && !range.toStr) {
             setDateRange({});
             return;
         }
-
-        if (filter === 'Tùy chọn' && dates) {
-            setDateRange({
-                from: formatDateToYYYYMMDD(dates.from),
-                to: formatDateToYYYYMMDD(dates.to)
-            });
-            return;
-        }
-
-        const now = new Date();
-        let from: string | undefined;
-        let to: string | undefined;
-
-        switch (filter) {
-            case 'Hôm nay':
-                from = to = formatDateToYYYYMMDD(now);
-                break;
-            case 'Hôm qua':
-                const yesterday = new Date();
-                yesterday.setDate(yesterday.getDate() - 1);
-                from = to = formatDateToYYYYMMDD(yesterday);
-                break;
-            case 'Tuần này':
-                const day = now.getDay();
-                const diff = now.getDate() - (day === 0 ? 6 : day - 1);
-                from = formatDateToYYYYMMDD(new Date(now.getFullYear(), now.getMonth(), diff));
-                to = formatDateToYYYYMMDD(now);
-                break;
-            case 'Tháng này':
-                from = formatDateToYYYYMMDD(new Date(now.getFullYear(), now.getMonth(), 1));
-                to = formatDateToYYYYMMDD(new Date(now.getFullYear(), now.getMonth() + 1, 0));
-                break;
-            case 'Tháng trước':
-                from = formatDateToYYYYMMDD(new Date(now.getFullYear(), now.getMonth() - 1, 1));
-                to = formatDateToYYYYMMDD(new Date(now.getFullYear(), now.getMonth(), 0));
-                break;
-            case 'Quý này':
-                const quarter = Math.floor(now.getMonth() / 3);
-                from = formatDateToYYYYMMDD(new Date(now.getFullYear(), quarter * 3, 1));
-                to = formatDateToYYYYMMDD(new Date(now.getFullYear(), (quarter + 1) * 3, 0));
-                break;
-            case 'Quý trước':
-                const lastQuarter = Math.floor(now.getMonth() / 3) - 1;
-                from = formatDateToYYYYMMDD(new Date(now.getFullYear(), lastQuarter * 3, 1));
-                to = formatDateToYYYYMMDD(new Date(now.getFullYear(), (lastQuarter + 1) * 3, 0));
-                break;
-            case 'Năm nay':
-                from = formatDateToYYYYMMDD(new Date(now.getFullYear(), 0, 1));
-                to = formatDateToYYYYMMDD(new Date(now.getFullYear(), 11, 31));
-                break;
-            case 'Năm trước':
-                from = formatDateToYYYYMMDD(new Date(now.getFullYear() - 1, 0, 1));
-                to = formatDateToYYYYMMDD(new Date(now.getFullYear() - 1, 11, 31));
-                break;
-        }
-
-        setDateRange({ from, to });
+        setDateRange({ from: range.fromStr, to: range.toStr });
     };
 
     const requestSort = (key: string) => {
@@ -152,8 +97,8 @@ const ReportProductSales: React.FC = () => {
 
     const filteredData = useMemo(() => {
         let result = reportData.filter(item =>
-            item.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            item.sku.toLowerCase().includes(searchTerm.toLowerCase())
+            (item.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+            (item.sku || '').toLowerCase().includes(searchTerm.toLowerCase())
         );
 
         if (sortConfig !== null) {

@@ -158,7 +158,7 @@ const AdminCategories: React.FC = () => {
 
     const filteredCategories = useMemo(() => {
         const sourceData = allCategories[viewType];
-        return sourceData.filter(c => c.name.toLowerCase().includes(searchTerm.toLowerCase()));
+        return sourceData.filter(c => (c.name || '').toLowerCase().includes(searchTerm.toLowerCase()));
     }, [allCategories, viewType, searchTerm]);
 
     const totalPages = Math.ceil(filteredCategories.length / itemsPerPage);
@@ -177,10 +177,12 @@ const AdminCategories: React.FC = () => {
 
         try {
             if (selectedCategory) {
-                // Update not implemented in service yet, let's assume create for now or just log
-                // To implement update, need to add updateTransactionCategory to service
-                console.warn("Update category not fully implemented in service");
-                showNotification(`Tính năng sửa đang được cập nhật. Giả lập sửa: ${fullName}`, 'info');
+                await categoryService.updateTransactionCategory(selectedCategory.id, {
+                    name: fullName,
+                    description: data.description,
+                    type: apiType
+                });
+                showNotification(`Đã cập nhật hạng mục: ${fullName}`, 'success');
             } else {
                 await categoryService.createTransactionCategory({
                     name: fullName,

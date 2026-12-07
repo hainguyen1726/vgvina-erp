@@ -63,7 +63,6 @@ const AddAccountModal: React.FC<{ isOpen: boolean; onClose: () => void; onSave: 
             name,
             type,
             balance: initialAmt,
-            initial_balance: initialAmt,
             notes,
             bank_name: bankName,
             account_number: accountNumber,
@@ -151,6 +150,7 @@ const AdminAccounts: React.FC = () => {
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [accounts, setAccounts] = useState<AdminAccount[]>([]);
     const [loading, setLoading] = useState(true);
+    const [searchTerm, setSearchTerm] = useState('');
 
     useEffect(() => {
         fetchAccounts();
@@ -187,7 +187,16 @@ const AdminAccounts: React.FC = () => {
         return { totalBalance, accountCount };
     }, [accounts]);
 
-    const filteredAccounts = accounts; // Placeholder for future search implementation
+    const filteredAccounts = useMemo(() => {
+        const q = searchTerm.trim().toLowerCase();
+        if (!q) return accounts;
+        return accounts.filter(acc =>
+            (acc.name || '').toLowerCase().includes(q) ||
+            (acc.bank_name || '').toLowerCase().includes(q) ||
+            (acc.account_number || '').toLowerCase().includes(q) ||
+            (acc.account_holder || '').toLowerCase().includes(q)
+        );
+    }, [accounts, searchTerm]);
     const totalPages = Math.ceil(filteredAccounts.length / itemsPerPage);
     const paginatedAccounts = filteredAccounts.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
@@ -236,6 +245,8 @@ const AdminAccounts: React.FC = () => {
                     <div className="relative">
                         <input
                             type="text"
+                            value={searchTerm}
+                            onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
                             placeholder="Tìm kiếm tài khoản..."
                             className="w-full pl-10 pr-4 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#0066cc]"
                         />

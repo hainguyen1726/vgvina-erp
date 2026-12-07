@@ -121,24 +121,11 @@ export const accountService = {
             account_holder: account.account_holder
         };
 
-        let { data, error } = await supabase
+        const { data, error } = await supabase
             .from('vgvina_accounts')
-            .insert({
-                ...payload,
-                ...(account.initial_balance !== undefined ? { initial_balance: account.initial_balance } : {})
-            })
+            .insert(payload)
             .select()
             .single();
-
-        if (error && (error.code === 'PGRST204' || error.code === '42703' || error.message?.includes('initial_balance'))) {
-            const res = await supabase
-                .from('vgvina_accounts')
-                .insert(payload)
-                .select()
-                .single();
-            data = res.data;
-            error = res.error;
-        }
 
         if (error) throw error;
         return data;
@@ -155,26 +142,12 @@ export const accountService = {
             account_holder: updates.account_holder
         };
 
-        let { data, error } = await supabase
+        const { data, error } = await supabase
             .from('vgvina_accounts')
-            .update({
-                ...payload,
-                ...(updates.initial_balance !== undefined ? { initial_balance: updates.initial_balance } : {})
-            })
+            .update(payload)
             .eq('id', id)
             .select()
             .single();
-
-        if (error && (error.code === 'PGRST204' || error.code === '42703' || error.message?.includes('initial_balance'))) {
-            const res = await supabase
-                .from('vgvina_accounts')
-                .update(payload)
-                .eq('id', id)
-                .select()
-                .single();
-            data = res.data;
-            error = res.error;
-        }
 
         if (error) throw error;
         return data;
@@ -201,24 +174,14 @@ export const accountService = {
     },
 
     async recalculateAccountBalance(accountId: string): Promise<number> {
-        let accountData: any = null;
-        let { data: accData, error: accError } = await supabase
+        const { data: accountData, error: accError } = await supabase
             .from('vgvina_accounts')
-            .select('name, initial_balance, balance')
+            .select('name, balance')
             .eq('id', accountId)
             .single();
 
-        if (accError && (accError.code === 'PGRST204' || accError.code === '42703' || accError.message?.includes('initial_balance'))) {
-            const res = await supabase
-                .from('vgvina_accounts')
-                .select('name, balance')
-                .eq('id', accountId)
-                .single();
-            accountData = res.data;
-        } else if (accError) {
+        if (accError) {
             throw accError;
-        } else {
-            accountData = accData;
         }
 
         if (accountData?.name === 'TK KN') {
@@ -253,10 +216,7 @@ export const accountService = {
         const totalOut = (txns || []).reduce((sum: any, t: any) => t.type === 'EXPENSE' ? sum + Number(t.amount) : sum, 0);
 
         const netChange = totalIn - totalOut;
-        const initialBalance = accountData?.initial_balance !== undefined && accountData?.initial_balance !== null
-            ? Number(accountData.initial_balance)
-            : (Number(accountData?.balance || 0) - netChange);
-
+        const initialBalance = Number(accountData?.balance || 0) - netChange;
         const computedBalance = initialBalance + netChange;
 
         await supabase

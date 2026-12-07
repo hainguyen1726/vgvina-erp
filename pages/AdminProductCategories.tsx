@@ -196,7 +196,7 @@ const AdminProductCategories: React.FC = () => {
     }, [isMobile]);
 
     const filteredCategories = useMemo(() => {
-        return categories.filter(c => c.name.toLowerCase().includes(searchTerm.toLowerCase()));
+        return categories.filter(c => (c.name || '').toLowerCase().includes(searchTerm.toLowerCase()));
     }, [categories, searchTerm]);
 
     const totalPages = Math.ceil(filteredCategories.length / itemsPerPage);

@@ -34,12 +34,12 @@ export const transactionService = {
                     const orderTable = debt.related_order_type === 'SALES' ? 'vgvina_sales_orders' : 'vgvina_purchase_orders';
                     const { data: orderData } = await supabase
                         .from(orderTable)
-                        .select('total_amount, discount, amount_paid')
+                        .select('total_amount, amount_paid')
                         .eq('id', debt.related_order_id)
                         .single();
                     
                     if (orderData) {
-                        originalDebt = Number(orderData.total_amount) - Number(orderData.discount || 0) - Number(orderData.amount_paid);
+                        originalDebt = Number(orderData.total_amount) - Number(orderData.amount_paid);
                     }
                 }
 

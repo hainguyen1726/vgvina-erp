@@ -35,6 +35,21 @@ const Sidebar: React.FC<SidebarProps> = ({ onCollapsedChange }) => {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const location = useLocation();
 
+  const reportSubItems = [
+    { name: 'Tổng quan', path: '/bao-cao', visible: can('reports', 'view') },
+    { name: Page.XuatNhap, path: '/bao-cao/xuat-nhap', visible: can('reports', 'view') },
+    { name: Page.TonKho, path: '/bao-cao/ton-kho', visible: can('inventory', 'view') },
+    { name: 'Bán hàng theo Hàng hóa', path: '/bao-cao/ban-hang-hang-hoa', visible: can('reports', 'view') },
+    { name: 'Tổng hợp Xuất Nhập Tồn', path: '/bao-cao/xuat-nhap-ton', visible: can('inventory', 'view') },
+    { name: 'Chuyển kho', path: '/bao-cao/chuyen-kho', visible: can('inventory', 'view') },
+    { name: 'Thu chi Hạng mục', path: '/bao-cao/thu-chi-hang-muc', visible: can('financial_transactions', 'view') },
+    { name: 'Thu chi Đối tượng', path: '/bao-cao/thu-chi-doi-tuong', visible: can('financial_transactions', 'view') },
+    { name: 'Sổ chi tiết công nợ', path: '/bao-cao/so-chi-tiet-cong-no', visible: can('debt', 'view') },
+    { name: 'Trùng lặp', path: '/bao-cao/trung-lap', visible: can('financial_transactions', 'view') },
+    { name: 'Trả hàng', path: '/bao-cao/tra-hang', visible: can('reports', 'view') },
+    { name: 'Hủy hàng', path: '/bao-cao/huy-hang', visible: can('inventory', 'view') },
+  ].filter(sub => sub.visible);
+
   const baseMenuItems = [
     { name: Page.Dashboard, path: '/dashboard', icon: <DashboardIcon />, visible: true },
     { name: Page.ThuChi, path: '/thu-chi', icon: <ThuChiIcon />, visible: can('financial_transactions', 'view') },
@@ -42,29 +57,24 @@ const Sidebar: React.FC<SidebarProps> = ({ onCollapsedChange }) => {
     { name: Page.CongNo, path: '/cong-no', icon: <CongNoIcon />, visible: can('debt', 'view') },
     { name: Page.CanhBaoNo, path: '/canh-bao-no', icon: <BaoCaoIcon />, visible: can('debt', 'view') },
     { name: Page.DoiTac, path: '/doi-tac', icon: <DoiTacIcon />, visible: can('partners', 'view') },
-    { name: 'Báo cáo công nợ', path: '/bao-cao-cong-no', icon: <BaoCaoIcon />, visible: can('debt', 'view') || can('reports', 'view') },
+    { name: 'Báo cáo công nợ', path: '/bao-cao-cong-no', icon: <BaoCaoIcon />, visible: can('debt', 'view') },
     {
       name: Page.BaoCao,
       icon: <BaoCaoIcon />,
-      visible: can('reports', 'view') || can('inventory', 'view') || can('sales_orders', 'view') || can('purchase_orders', 'view'),
-      subItems: [
-        { name: 'Tổng quan', path: '/bao-cao' },
-        { name: Page.XuatNhap, path: '/bao-cao/xuat-nhap' },
-        { name: Page.TonKho, path: '/bao-cao/ton-kho' },
-        { name: 'Bán hàng theo Hàng hóa', path: '/bao-cao/ban-hang-hang-hoa' },
-        { name: 'Tổng hợp Xuất Nhập Tồn', path: '/bao-cao/xuat-nhap-ton' },
-        { name: 'Chuyển kho', path: '/bao-cao/chuyen-kho' },
-        { name: 'Thu chi Hạng mục', path: '/bao-cao/thu-chi-hang-muc' },
-        { name: 'Thu chi Đối tượng', path: '/bao-cao/thu-chi-doi-tuong' },
-        { name: 'Sổ chi tiết công nợ', path: '/bao-cao/so-chi-tiet-cong-no' },
-        { name: 'Trùng lặp', path: '/bao-cao/trung-lap' },
-        { name: 'Trả hàng', path: '/bao-cao/tra-hang' },
-        { name: 'Hủy hàng', path: '/bao-cao/huy-hang' },
-      ]
+      visible: reportSubItems.length > 0,
+      subItems: reportSubItems,
     },
   ].filter(item => item.visible);
 
-  const menuItems = isAdmin
+  interface SidebarMenuItem {
+    name: string;
+    path?: string;
+    icon: React.ReactNode;
+    visible: boolean;
+    subItems?: Array<{ name: string; path: string }>;
+  }
+
+  const menuItems: SidebarMenuItem[] = isAdmin
     ? [...baseMenuItems, {
         name: Page.QuanTri,
         icon: <AdminIcon />,

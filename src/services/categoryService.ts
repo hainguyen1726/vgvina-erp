@@ -30,6 +30,17 @@ export const categoryService = {
         return data;
     },
 
+    async updateTransactionCategory(id: string, category: { name: string; description?: string; type?: 'INCOME' | 'EXPENSE' }) {
+        const { data, error } = await supabase
+            .from('vgvina_transaction_categories')
+            .update(category)
+            .eq('id', id)
+            .select()
+            .single();
+        if (error) throw error;
+        return data;
+    },
+
     async deleteTransactionCategory(id: string) {
         const { error } = await supabase.from('vgvina_transaction_categories').delete().eq('id', id);
         if (error) throw error;

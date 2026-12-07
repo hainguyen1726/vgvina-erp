@@ -65,8 +65,9 @@ DO $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM pg_constraint
-        WHERE conname = 'vgvina_financial_transactions_account_id_fkey'
+        WHERE contype = 'f'
           AND conrelid = 'public.vgvina_financial_transactions'::regclass
+          AND confrelid = 'public.vgvina_accounts'::regclass
     ) THEN
         ALTER TABLE public.vgvina_financial_transactions
             ADD CONSTRAINT vgvina_financial_transactions_account_id_fkey
@@ -133,8 +134,9 @@ BEGIN
 
         IF NOT EXISTS (
             SELECT 1 FROM pg_constraint
-            WHERE conname = 'vgvina_financial_transactions_account_id_fkey'
+            WHERE contype = 'f'
               AND conrelid = 'hkd.vgvina_financial_transactions'::regclass
+              AND confrelid = 'hkd.vgvina_accounts'::regclass
         ) THEN
             EXECUTE 'ALTER TABLE hkd.vgvina_financial_transactions ADD CONSTRAINT vgvina_financial_transactions_account_id_fkey FOREIGN KEY (account_id) REFERENCES hkd.vgvina_accounts(id) ON DELETE RESTRICT';
         END IF;

@@ -19,7 +19,7 @@ import ConfirmationModal from '../components/modals/ConfirmationModal';
 type MetricType = 'sales' | 'expenses';
 
 // Modal Component for Transaction Details
-const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotification }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void, showNotification: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void }) => {
+const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotification, canEdit, canDelete }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void, showNotification: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void, canEdit: boolean, canDelete: boolean }) => {
     React.useEffect(() => {
         const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
         if (item) window.addEventListener('keydown', handleEsc);
@@ -83,12 +83,16 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotificati
                         <ExportIcon className="w-4 h-4" />
                         <span className="hidden sm:inline">Xuất file</span>
                     </button>
-                    <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50">
-                        <EditIcon className="w-4 h-4" /> Sửa
-                    </button>
-                    <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50">
-                        <DeleteIcon className="w-4 h-4" /> Xóa
-                    </button>
+                    {canEdit && (
+                        <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50">
+                            <EditIcon className="w-4 h-4" /> Sửa
+                        </button>
+                    )}
+                    {canDelete && (
+                        <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50">
+                            <DeleteIcon className="w-4 h-4" /> Xóa
+                        </button>
+                    )}
                     <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300">Đóng</button>
                 </div>
             </div>
@@ -227,28 +231,56 @@ const Dashboard: React.FC = () => {
                     }
                 }
 
-                const [txs, orders, debtsData, stockSummary] = await Promise.all([
+                const [txsRes, ordersRes, debtsRes, stockRes] = await Promise.allSettled([
                     transactionService.getTransactions(undefined, undefined, selectedFacilityId || undefined, undefined, undefined, startDate),
                     orderService.getSalesOrders(selectedFacilityId || undefined, undefined, startDate),
                     debtService.getDebts(selectedFacilityId || undefined),
                     productService.getInventoryValueAtCost(selectedFacilityId || undefined)
                 ]);
 
-                // Filter internal accounting entries (TK KN, TK Nợ NCC) only for VGVINA.
-                // HKD only uses these two accounts, so filtering would remove all transactions.
-                const filteredTxs = isHkdSite()
-                    ? txs
-                    : txs.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
-                setTransactions(filteredTxs);
-                setSalesOrders(orders);
-                setDebts(debtsData);
+                const failedSources: string[] = [];
 
-                const { totalValue, totalQuantity, skuCount, productsWithoutCost } = stockSummary;
+                if (txsRes.status === 'fulfilled') {
+                    // Filter internal accounting entries (TK KN, TK Nợ NCC) only for VGVINA.
+                    // HKD only uses these two accounts, so filtering would remove all transactions.
+                    const txs = txsRes.value;
+                    const filteredTxs = isHkdSite()
+                        ? txs
+                        : txs.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
+                    setTransactions(filteredTxs);
+                } else {
+                    console.error('Error fetching dashboard transactions:', txsRes.reason);
+                    failedSources.push('giao dịch thu/chi');
+                }
 
-                setStockValue(totalValue);
-                setStockTotalQty(totalQuantity);
-                setStockSkuCount(skuCount);
-                setStockWithoutCost(productsWithoutCost);
+                if (ordersRes.status === 'fulfilled') {
+                    setSalesOrders(ordersRes.value);
+                } else {
+                    console.error('Error fetching dashboard sales orders:', ordersRes.reason);
+                    failedSources.push('đơn hàng');
+                }
+
+                if (debtsRes.status === 'fulfilled') {
+                    setDebts(debtsRes.value);
+                } else {
+                    console.error('Error fetching dashboard debts:', debtsRes.reason);
+                    failedSources.push('công nợ');
+                }
+
+                if (stockRes.status === 'fulfilled') {
+                    const { totalValue, totalQuantity, skuCount, productsWithoutCost } = stockRes.value;
+                    setStockValue(totalValue);
+                    setStockTotalQty(totalQuantity);
+                    setStockSkuCount(skuCount);
+                    setStockWithoutCost(productsWithoutCost);
+                } else {
+                    console.error('Error fetching dashboard inventory:', stockRes.reason);
+                    failedSources.push('tồn kho');
+                }
+
+                if (failedSources.length > 0) {
+                    showNotification(`Không thể tải dữ liệu ${failedSources.join(', ')}. Vui lòng tải lại trang.`, 'error');
+                }
 
             } catch (error) {
                 console.error("Error fetching dashboard data", error);
@@ -275,12 +307,20 @@ const Dashboard: React.FC = () => {
         setModalItem(null);
     };
 
-    const handleConfirmDelete = () => {
-        if (itemToDelete) {
-            setTransactions(prev => prev.filter(t => t.id !== itemToDelete.id));
-            console.log("Confirmed delete for transaction:", itemToDelete.id);
-        }
+    const handleConfirmDelete = async () => {
+        if (!itemToDelete) return;
+        const target = itemToDelete;
         setItemToDelete(null);
+        try {
+            await transactionService.deleteTransaction(target.id);
+            setTransactions(prev => prev.filter(t => t.id !== target.id));
+            const refreshedDebts = await debtService.getDebts(selectedFacilityId || undefined).catch(() => null);
+            if (refreshedDebts) setDebts(refreshedDebts);
+            showNotification(`Đã xóa giao dịch: ${target.code}`, 'success');
+        } catch (err: any) {
+            console.error('Error deleting transaction on Dashboard:', err);
+            showNotification(err?.message || 'Không thể xóa giao dịch.', 'error');
+        }
     };
 
     const handleSaveTransaction = (updatedTransaction: FinancialTransaction) => {
@@ -661,7 +701,15 @@ const Dashboard: React.FC = () => {
                 </div>
             )}
 
-            <DetailModal item={modalItem} onClose={() => setModalItem(null)} onEditClick={handleEditClick} onDeleteClick={handleDeleteClick} showNotification={showNotification} />
+            <DetailModal
+                item={modalItem}
+                onClose={() => setModalItem(null)}
+                onEditClick={handleEditClick}
+                onDeleteClick={handleDeleteClick}
+                showNotification={showNotification}
+                canEdit={can('financial_transactions', 'edit')}
+                canDelete={can('financial_transactions', 'delete')}
+            />
             <ConfirmationModal
                 isOpen={!!itemToDelete}
                 onClose={() => setItemToDelete(null)}

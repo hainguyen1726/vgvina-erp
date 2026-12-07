@@ -33,8 +33,11 @@ const ConfirmationModal: React.FC<{ isOpen: boolean; onClose: () => void; onConf
 
 const AddEditModal: React.FC<{ isOpen: boolean; onClose: () => void; onSave: (data: any) => void; partner: Partner | null; }> = ({ isOpen, onClose, onSave, partner }) => {
     const [name, setName] = useState('');
-    const [description, setDescription] = useState('');
-    const [notes, setNotes] = useState('');
+    const [type, setType] = useState<PartnerType>(PartnerType.CUSTOMER);
+    const [phone, setPhone] = useState('');
+    const [email, setEmail] = useState('');
+    const [address, setAddress] = useState('');
+    const [taxCode, setTaxCode] = useState('');
 
     React.useEffect(() => {
         const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -45,8 +48,11 @@ const AddEditModal: React.FC<{ isOpen: boolean; onClose: () => void; onSave: (da
     useEffect(() => {
         if (isOpen) {
             setName(partner?.name || '');
-            setDescription(partner?.description || '');
-            setNotes(partner?.notes || '');
+            setType(partner?.type || PartnerType.CUSTOMER);
+            setPhone(partner?.phone || '');
+            setEmail(partner?.email || '');
+            setAddress(partner?.address || '');
+            setTaxCode(partner?.tax_code || '');
         }
     }, [isOpen, partner]);
 
@@ -54,20 +60,48 @@ const AddEditModal: React.FC<{ isOpen: boolean; onClose: () => void; onSave: (da
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        onSave({ name, description, notes });
-        // NOTE: Typescript error might occur here because we changed the onSave signature or usage.
-        // We simplified handleSave to just alert, so onSave prop passed to AddEditModal matches somewhat but types might mismatch.
-        // We really should update AddEditModal props to match Partner type, but for speed we just keep it loose.
+        onSave({
+            name: name.trim(),
+            type,
+            phone: phone.trim(),
+            email: email.trim(),
+            address: address.trim(),
+            tax_code: taxCode.trim()
+        });
     };
 
     return (
         <div className="fixed inset-0 bg-black bg-opacity-60 z-50 flex justify-center items-center p-4" onClick={onClose}>
             <form onSubmit={handleSubmit} className="bg-white rounded-lg shadow-xl w-full max-w-md" onClick={e => e.stopPropagation()}>
                 <div className="p-6 border-b"><h3 className="text-lg font-bold text-gray-900">{partner ? 'Chỉnh sửa đối tượng' : 'Thêm đối tượng mới'}</h3></div>
-                <div className="p-6 space-y-4">
-                    <div><label className="block text-sm font-medium text-gray-700">Tên đối tượng</label><input type="text" value={name} onChange={e => setName(e.target.value)} className="mt-1 w-full p-2 border border-gray-300 rounded-md" required /></div>
-                    <div><label className="block text-sm font-medium text-gray-700">Dạng đối tượng</label><input type="text" value={description} onChange={e => setDescription(e.target.value)} placeholder="VD: Nhà cung cấp, Ngân hàng,..." className="mt-1 w-full p-2 border border-gray-300 rounded-md" required /></div>
-                    <div><label className="block text-sm font-medium text-gray-700">Mô tả (tùy chọn)</label><textarea value={notes} onChange={e => setNotes(e.target.value)} rows={3} className="mt-1 w-full p-2 border border-gray-300 rounded-md" /></div>
+                <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700">Tên đối tượng *</label>
+                        <input type="text" value={name} onChange={e => setName(e.target.value)} className="mt-1 w-full p-2 border border-gray-300 rounded-md" required />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700">Phân loại *</label>
+                        <select value={type} onChange={e => setType(e.target.value as PartnerType)} className="mt-1 w-full p-2 border border-gray-300 rounded-md">
+                            <option value={PartnerType.CUSTOMER}>Khách hàng</option>
+                            <option value={PartnerType.SUPPLIER}>Nhà cung cấp</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700">Số điện thoại</label>
+                        <input type="text" value={phone} onChange={e => setPhone(e.target.value)} className="mt-1 w-full p-2 border border-gray-300 rounded-md" />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700">Email</label>
+                        <input type="email" value={email} onChange={e => setEmail(e.target.value)} className="mt-1 w-full p-2 border border-gray-300 rounded-md" />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700">Mã số thuế</label>
+                        <input type="text" value={taxCode} onChange={e => setTaxCode(e.target.value)} className="mt-1 w-full p-2 border border-gray-300 rounded-md" />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700">Địa chỉ</label>
+                        <textarea value={address} onChange={e => setAddress(e.target.value)} rows={2} className="mt-1 w-full p-2 border border-gray-300 rounded-md" />
+                    </div>
                 </div>
                 <div className="p-4 bg-gray-50 flex justify-end gap-3">
                     <button type="button" onClick={onClose} className="px-4 py-2 text-sm bg-white border rounded-md hover:bg-gray-50">Hủy</button>
@@ -159,19 +193,48 @@ const AdminPartners: React.FC = () => {
     const handleCloseModals = () => { setIsAddEditModalOpen(false); setIsDetailModalOpen(false); setPartnerToDelete(null); setSelectedPartner(null); };
 
     const handleSave = async (data: any) => {
-        // Warning: This implementation is incomplete as AdminPartners UI form fields (description, notes) 
-        // don't match exactly with Partner type (type, address, phone).
-        // For now we map description to type if possible or just ignore.
-
-        // This needs a proper mapping or UI update.
-        showNotification("Tính năng thêm đối tác từ trang quản trị đang được cập nhật. Vui lòng thêm từ trang Đối tác.", "info");
-        handleCloseModals();
+        try {
+            if (selectedPartner) {
+                await partnerService.updatePartner(selectedPartner.id, {
+                    name: data.name,
+                    type: data.type,
+                    phone: data.phone || '',
+                    email: data.email || '',
+                    address: data.address || '',
+                    tax_code: data.tax_code || '',
+                });
+                showNotification(`Đã cập nhật đối tượng: ${data.name}`, 'success');
+            } else {
+                await partnerService.createPartner({
+                    name: data.name,
+                    type: data.type,
+                    phone: data.phone || '',
+                    email: data.email || '',
+                    address: data.address || '',
+                    tax_code: data.tax_code || '',
+                    assigned_user_ids: [],
+                    facility_ids: [],
+                });
+                showNotification(`Đã thêm đối tượng: ${data.name}`, 'success');
+            }
+            await fetchPartners();
+            handleCloseModals();
+        } catch (err: any) {
+            console.error('Error saving partner in AdminPartners:', err);
+            showNotification(err?.message || 'Lỗi khi lưu đối tượng.', 'error');
+        }
     };
 
     const handleConfirmDelete = async () => {
-        if (partnerToDelete) {
-            // Mock delete for now as service delete is not easily available or safe
-            showNotification("Tính năng xóa đang được cập nhật.", "info");
+        if (!partnerToDelete) return;
+        try {
+            await partnerService.deletePartner(partnerToDelete.id);
+            showNotification(`Đã xóa đối tượng: ${partnerToDelete.name}`, 'success');
+            await fetchPartners();
+            handleCloseModals();
+        } catch (err: any) {
+            console.error('Error deleting partner in AdminPartners:', err);
+            showNotification(err?.message || 'Không thể xóa đối tượng.', 'error');
             handleCloseModals();
         }
     };
@@ -240,7 +303,7 @@ const AdminPartners: React.FC = () => {
                     setSelectedPartner(null);
                 }}
                 onSave={() => {
-                    // Refresh if needed
+                    fetchPartners();
                 }}
             />
         </>

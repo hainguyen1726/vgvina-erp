@@ -1,22 +1,24 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { DonHangIcon, PieChartIcon, DoiTacIcon, DuplicateIcon, KhoIcon, ReturnIcon, DeleteIcon, ArrowsUpDownIcon } from '../components/icons/Icons';
+import { useBranch } from '../contexts/BranchContext';
 
 const ReportsLanding: React.FC = () => {
-  const reportSections = [
-    { name: 'Xuất/Nhập', path: '/bao-cao/xuat-nhap', icon: <DonHangIcon />, color: 'blue' },
-    { name: 'Bán hàng theo Hàng hóa', path: '/bao-cao/ban-hang-hang-hoa', icon: <DonHangIcon />, color: 'green' },
-    { name: 'Tồn kho', path: '/bao-cao/ton-kho', icon: <KhoIcon />, color: 'orange' },
-    { name: 'Tổng hợp Xuất Nhập Tồn', path: '/bao-cao/xuat-nhap-ton', icon: <KhoIcon />, color: 'teal' },
-    { name: 'Chuyển Kho', path: '/bao-cao/chuyen-kho', icon: <ArrowsUpDownIcon className="w-full h-full" />, color: 'purple' },
-    { name: 'Thu chi theo Hạng mục', path: '/bao-cao/thu-chi-hang-muc', icon: <PieChartIcon className="h-full w-full" />, color: 'green' },
+  const { can } = useBranch();
 
-    { name: 'Thu chi theo Đối tượng', path: '/bao-cao/thu-chi-doi-tuong', icon: <DoiTacIcon />, color: 'purple' },
-    { name: 'Sổ chi tiết Công nợ', path: '/bao-cao/so-chi-tiet-cong-no', icon: <DoiTacIcon />, color: 'cyan' },
-    { name: 'Báo cáo Trùng lặp', path: '/bao-cao/trung-lap', icon: <DuplicateIcon />, color: 'yellow' },
-    { name: 'Báo cáo Trả Hàng', path: '/bao-cao/tra-hang', icon: <ReturnIcon />, color: 'red' },
-    { name: 'Báo cáo Hủy Hàng', path: '/bao-cao/huy-hang', icon: <DeleteIcon />, color: 'gray' },
-  ];
+  const reportSections = [
+    { name: 'Xuất/Nhập', path: '/bao-cao/xuat-nhap', icon: <DonHangIcon />, color: 'blue', module: 'reports' },
+    { name: 'Bán hàng theo Hàng hóa', path: '/bao-cao/ban-hang-hang-hoa', icon: <DonHangIcon />, color: 'green', module: 'reports' },
+    { name: 'Tồn kho', path: '/bao-cao/ton-kho', icon: <KhoIcon />, color: 'orange', module: 'inventory' },
+    { name: 'Tổng hợp Xuất Nhập Tồn', path: '/bao-cao/xuat-nhap-ton', icon: <KhoIcon />, color: 'teal', module: 'inventory' },
+    { name: 'Chuyển Kho', path: '/bao-cao/chuyen-kho', icon: <ArrowsUpDownIcon className="w-full h-full" />, color: 'purple', module: 'inventory' },
+    { name: 'Thu chi theo Hạng mục', path: '/bao-cao/thu-chi-hang-muc', icon: <PieChartIcon className="h-full w-full" />, color: 'green', module: 'financial_transactions' },
+    { name: 'Thu chi theo Đối tượng', path: '/bao-cao/thu-chi-doi-tuong', icon: <DoiTacIcon />, color: 'purple', module: 'financial_transactions' },
+    { name: 'Sổ chi tiết Công nợ', path: '/bao-cao/so-chi-tiet-cong-no', icon: <DoiTacIcon />, color: 'cyan', module: 'debt' },
+    { name: 'Báo cáo Trùng lặp', path: '/bao-cao/trung-lap', icon: <DuplicateIcon />, color: 'yellow', module: 'financial_transactions' },
+    { name: 'Báo cáo Trả Hàng', path: '/bao-cao/tra-hang', icon: <ReturnIcon />, color: 'red', module: 'reports' },
+    { name: 'Báo cáo Hủy Hàng', path: '/bao-cao/huy-hang', icon: <DeleteIcon />, color: 'gray', module: 'inventory' },
+  ].filter(section => can(section.module, 'view'));
 
   const colorClasses = {
     blue: 'bg-blue-100 text-blue-600',

@@ -37,8 +37,24 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, onTransferClic
   if (!item) return null;
 
   const handleExport = () => {
-    console.log("Exporting partner to Excel:", JSON.stringify(item, null, 2));
-    showNotification(`Đã xuất dữ liệu cho đối tác ${item.name} ra console.`, 'info');
+    try {
+      excelUtils.exportToExcel([
+        {
+          'Tên đối tác': item.name || '',
+          'Loại': item.type === PartnerType.CUSTOMER ? 'Khách hàng' : 'Nhà cung cấp',
+          'Mã số thuế': item.tax_code || '',
+          'Số điện thoại': item.phone || '',
+          'Email': item.email || '',
+          'Địa chỉ': item.address || '',
+          'Kỳ hạn thanh toán': item.payment_term || '',
+          'Hạn nợ (ngày)': item.payment_due_days || 0,
+          'Công nợ hiện tại': Number(item.balance || 0),
+        }
+      ], `DoiTac_${(item.name || 'ChiTiet').replace(/[^a-zA-Z0-9_-]/g, '_')}`, 'Đối tác');
+      showNotification(`Đã xuất file Excel cho đối tác ${item.name}`, 'success');
+    } catch (err: any) {
+      showNotification(`Lỗi xuất file Excel: ${err?.message || 'Không xác định'}`, 'error');
+    }
   };
 
   return (

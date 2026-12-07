@@ -72,7 +72,7 @@ export const userService = {
                 full_name: item.full_name,
                 phone: item.phone_number,
                 facility_name: userFacilityMap.get(item.id) || 'Chưa gán',
-                status: item.status === 'Active' ? EmployeeStatus.DANG_LAM_VIEC :
+                status: (item.status === 'Active' || item.status === 'Đang làm việc') ? EmployeeStatus.DANG_LAM_VIEC :
                     (item.status === 'Pending' ? EmployeeStatus.CHO_PHE_DUYET : EmployeeStatus.DA_NGHI_VIEC),
                 role: roleDisplayName,
                 email: item.email,

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { productService } from '../../src/services/productService';
-import { formatDate } from '../../src/utils/dateUtils';
+import { formatDate, toVnStartOfDay, toVnEndOfDay } from '../../src/utils/dateUtils';
 import { excelUtils } from '../../src/utils/excelUtils';
 import { ExcelIcon } from '../icons/Icons';
 import { useBranch } from '../../contexts/BranchContext';
@@ -17,11 +17,6 @@ interface ProductMovementModalProps {
 const ProductMovementModal: React.FC<ProductMovementModalProps> = ({ isOpen, onClose, product, dateRange, typeFilters, facilityId }) => {
     const { selectedFacilityId } = useBranch();
     const effectiveFacilityId = facilityId !== undefined ? facilityId : (selectedFacilityId || undefined);
-    React.useEffect(() => {
-        const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-        if (isOpen) window.addEventListener('keydown', handleEsc);
-        return () => window.removeEventListener('keydown', handleEsc);
-    }, [isOpen, onClose]);
     const [movements, setMovements] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
 
@@ -107,11 +102,11 @@ const ProductMovementModal: React.FC<ProductMovementModalProps> = ({ isOpen, onC
         let filtered = movements;
 
         if (localDateFrom) {
-            const fromTs = new Date(localDateFrom).getTime();
+            const fromTs = new Date(toVnStartOfDay(localDateFrom)).getTime();
             filtered = filtered.filter(m => new Date(m.date).getTime() >= fromTs);
         }
         if (localDateTo) {
-            const toTs = new Date(localDateTo + 'T23:59:59.999Z').getTime();
+            const toTs = new Date(toVnEndOfDay(localDateTo)).getTime();
             filtered = filtered.filter(m => new Date(m.date).getTime() <= toTs);
         }
         if (typeFilters && typeFilters.length > 0) {

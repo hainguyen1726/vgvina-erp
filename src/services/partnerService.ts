@@ -277,6 +277,28 @@ export const partnerService = {
     },
 
     async deletePartner(id: string) {
+        const [soCheck, poCheck, txnCheck, debtCheck] = await Promise.all([
+            supabase.from('vgvina_sales_orders').select('id').eq('customer_id', id).limit(1),
+            supabase.from('vgvina_purchase_orders').select('id').eq('supplier_id', id).limit(1),
+            supabase.from('vgvina_financial_transactions').select('id').eq('partner_id', id).limit(1),
+            supabase.from('vgvina_debt_transactions').select('id').eq('partner_id', id).limit(1),
+        ]);
+
+        if (
+            (soCheck.data && soCheck.data.length > 0) ||
+            (poCheck.data && poCheck.data.length > 0) ||
+            (txnCheck.data && txnCheck.data.length > 0) ||
+            (debtCheck.data && debtCheck.data.length > 0)
+        ) {
+            throw new Error('Không thể xóa đối tác này vì đã có đơn hàng, công nợ hoặc giao dịch thu/chi phát sinh.');
+        }
+
+        await Promise.all([
+            supabase.from('vgvina_partner_facilities').delete().eq('partner_id', id),
+            supabase.from('vgvina_partner_users').delete().eq('partner_id', id),
+            supabase.from('vgvina_partner_transfers').delete().eq('partner_id', id),
+        ]);
+
         const { error } = await supabase
             .from('vgvina_partners')
             .delete()

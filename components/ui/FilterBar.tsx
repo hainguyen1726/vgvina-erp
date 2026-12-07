@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { CalendarIcon, ChevronDownIcon, SearchIcon, ChevronLeftIcon } from '../icons/Icons';
 import { useNotification } from '../../contexts/NotificationContext';
 
-import { formatDateToYYYYMMDD } from '../../src/utils/dateUtils';
+import { formatDateToYYYYMMDD, getTimeFilterDateRange } from '../../src/utils/dateUtils';
 
 interface FilterBarProps {
   onSearch: (query: string) => void;
@@ -51,51 +51,9 @@ const FilterBar: React.FC<FilterBarProps> = ({ onSearch, onTimeFilterChange, pag
   }, []);
 
   const calculateDateRange = (option: string): { from: Date; to: Date } | undefined => {
-    const now = new Date();
-    let from: Date;
-    let to: Date = new Date();
-    to.setHours(23, 59, 59, 999);
-
-    switch (option) {
-      case 'Hôm nay':
-        from = new Date(); from.setHours(0, 0, 0, 0);
-        break;
-      case 'Hôm qua':
-        from = new Date(); from.setDate(now.getDate() - 1); from.setHours(0, 0, 0, 0);
-        to = new Date(); to.setDate(now.getDate() - 1); to.setHours(23, 59, 59, 999);
-        break;
-      case 'Tuần này':
-        const day = now.getDay();
-        const diff = now.getDate() - (day === 0 ? 6 : day - 1);
-        from = new Date(now.getFullYear(), now.getMonth(), diff, 0, 0, 0);
-        break;
-      case 'Tháng này':
-        from = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
-        break;
-      case 'Tháng trước':
-        from = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0);
-        to = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
-        break;
-      case 'Quý này':
-        const quarter = Math.floor(now.getMonth() / 3);
-        from = new Date(now.getFullYear(), quarter * 3, 1, 0, 0, 0);
-        break;
-      case 'Quý trước':
-        const lastQuarter = Math.floor(now.getMonth() / 3) - 1;
-        from = new Date(now.getFullYear(), lastQuarter * 3, 1, 0, 0, 0);
-        to = new Date(now.getFullYear(), (lastQuarter + 1) * 3, 0, 23, 59, 59, 999);
-        break;
-      case 'Năm nay':
-        from = new Date(now.getFullYear(), 0, 1, 0, 0, 0);
-        break;
-      case 'Năm trước':
-        from = new Date(now.getFullYear() - 1, 0, 1, 0, 0, 0);
-        to = new Date(now.getFullYear() - 1, 11, 31, 23, 59, 59, 999);
-        break;
-      default:
-        return undefined;
-    }
-    return { from, to };
+    const { fromDate, toDate } = getTimeFilterDateRange(option);
+    if (!fromDate || !toDate) return undefined;
+    return { from: fromDate, to: toDate };
   };
 
   const handleTimeSelect = (option: string) => {

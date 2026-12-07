@@ -582,8 +582,7 @@ export const orderService = {
                 to_facility_id: payload.toFacilityId,
                 assigned_user_id: payload.assignedUserIds.length > 0 ? payload.assignedUserIds[0] : null,
                 status: payload.status || 'PENDING',
-                notes: payload.notes,
-                updated_at: new Date().toISOString()
+                notes: payload.notes
             })
             .eq('id', id);
 
