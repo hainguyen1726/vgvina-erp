@@ -101,6 +101,13 @@ const Header: React.FC<HeaderProps> = ({ isSidebarCollapsed = false }) => {
   const handleLogout = async () => {
     console.log('User logging out...');
     if (isHkd) {
+      const token = localStorage.getItem('hkd_session_token');
+      if (token) {
+        try {
+          await supabase.rpc('logout_hkd_session', { p_token: token });
+        } catch {}
+      }
+      localStorage.removeItem('hkd_session_token');
       localStorage.removeItem('hkd_user');
     } else {
       await supabase.auth.signOut();

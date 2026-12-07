@@ -4,11 +4,16 @@ import { supabase } from '../src/supabaseClient';
 import { userService } from '../src/services/userService';
 import { User } from '../types';
 import { isHkdSite } from '../src/utils/tenant';
+import { hasPermission } from '../src/utils/rbac';
 
 interface CurrentUser {
   id: number;
+  username?: string;
   name: string;
   role: string;
+  legacy_role?: string;
+  status?: string;
+  role_id?: string | null;
   branch: string;
   facility_id?: string; // New: Current user's primary facility ID
   assigned_facilities?: Array<{ id: string; name: string; is_primary: boolean }>; // All assigned facilities
@@ -53,14 +58,20 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       console.log('[BranchContext] Facilities fetched:', facilitiesData?.length || 0);
       setFacilities(facilitiesData);
 
-      console.log('[BranchContext] Getting auth user...');
       const isHkd = isHkdSite();
-      
-      // Build base query for vgvina_users
+
+      // Explicit safe column list — NEVER select password_hash
       const baseQuery = supabase
         .from('vgvina_users')
         .select(`
-          *,
+          id,
+          username,
+          full_name,
+          email,
+          phone_number,
+          role,
+          role_id,
+          status,
           role_details:vgvina_users_role_id_fkey (
               id,
               name,
@@ -82,42 +93,49 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           )
         `);
 
-      let matchedUser = null;
-      let userError = null;
+      let matchedUser: any = null;
+      let userError: any = null;
 
       if (isHkd) {
-        const localUserStr = localStorage.getItem('hkd_user');
-        if (!localUserStr) {
-          console.warn('[BranchContext] No local user in localStorage for HKD');
+        const token = localStorage.getItem('hkd_session_token');
+        if (!token) {
+          setCurrentUser(null);
           setLoading(false);
           return;
         }
-        const localUser = JSON.parse(localUserStr);
-        console.log('[BranchContext] HKD Local user:', localUser.username);
-        
+
+        const { data: sessionUser, error: sessionError } = await supabase
+          .rpc('verify_hkd_session', { p_token: token });
+
+        if (sessionError || !sessionUser || (sessionUser as any).error) {
+          localStorage.removeItem('hkd_session_token');
+          localStorage.removeItem('hkd_user');
+          setCurrentUser(null);
+          setLoading(false);
+          return;
+        }
+
+        const verifiedId = (sessionUser as any).id;
         const { data, error } = await baseQuery
-          .eq('username', localUser.username)
+          .eq('id', verifiedId)
           .maybeSingle();
-        
+
         matchedUser = data;
         userError = error;
       } else {
         const { data: { user: authUser } } = await supabase.auth.getUser();
-        console.log('[BranchContext] Auth user:', authUser ? authUser.email : 'None');
 
         if (authUser) {
-          // Match by email OR phone_number, but ONLY if they are not null/undefined
           const filterParts = [];
           if (authUser.email) filterParts.push(`email.eq.${authUser.email}`);
           if (authUser.phone) filterParts.push(`phone_number.eq.${authUser.phone}`);
 
           if (filterParts.length === 0) {
-            console.warn('[BranchContext] Auth user has no email or phone');
+            setCurrentUser(null);
             setLoading(false);
             return;
           }
 
-          console.log('[BranchContext] Fetching matched user profile with query...');
           const { data, error } = await baseQuery
             .or(filterParts.join(','))
             .maybeSingle();
@@ -127,73 +145,63 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         }
       }
 
-        if (userError) {
-          console.error('[BranchContext] Error fetching user profile:', userError);
+      if (userError) {
+        console.error('[BranchContext] Error fetching user profile:', userError);
+      }
+
+      if (matchedUser) {
+        const isAdmin = matchedUser.role_details?.is_admin === true ||
+          ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo'].includes(matchedUser.role);
+
+        const rawFacilities = (matchedUser.facilities as any[]) || [];
+        const assignedFacilities = rawFacilities
+          .filter(f => f.facility_id && f.facility?.name)
+          .map(f => ({
+            id: f.facility_id as string,
+            name: f.facility.name as string,
+            is_primary: !!f.is_primary,
+          }))
+          .sort((a, b) => Number(b.is_primary) - Number(a.is_primary));
+
+        const primaryFacility = assignedFacilities.find(f => f.is_primary) || assignedFacilities[0];
+        const facilityName = primaryFacility?.name || (isAdmin ? 'Tất cả chi nhánh' : 'Chưa gán');
+        const facilityId = primaryFacility?.id;
+
+        const roleName = matchedUser.role_details?.display_name ||
+          matchedUser.role_details?.name ||
+          matchedUser.role ||
+          'User';
+
+        setCurrentUser({
+          id: Number(matchedUser.id),
+          username: matchedUser.username,
+          name: matchedUser.full_name,
+          role: roleName,
+          legacy_role: matchedUser.role,
+          status: matchedUser.status,
+          role_id: matchedUser.role_id,
+          branch: facilityName,
+          facility_id: facilityId,
+          assigned_facilities: assignedFacilities,
+          avatar: 'https://ui-avatars.com/api/?name=' + encodeURIComponent(matchedUser.full_name || 'User'),
+          email: matchedUser.email,
+          phone: matchedUser.phone_number,
+          is_admin: isAdmin,
+          permissions: (matchedUser.role_details as any)?.permissions?.map((p: any) => ({
+            module: p.permission?.module,
+            action: p.permission?.action
+          })).filter((p: any) => p.module && p.action) || []
+        });
+
+        if (!isAdmin && facilityId) {
+          setSelectedBranch(facilityName);
+          setSelectedFacilityId(facilityId);
         }
-
-        console.log('[BranchContext] Matched user fetched:', matchedUser ? matchedUser.email : 'None');
-
-        if (matchedUser) {
-          const isAdmin = matchedUser.role_details?.is_admin === true ||
-            ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo'].includes(matchedUser.role);
-
-          // Build full list of assigned facilities (preserve primary-first ordering)
-          const rawFacilities = (matchedUser.facilities as any[]) || [];
-          const assignedFacilities = rawFacilities
-            .filter(f => f.facility_id && f.facility?.name)
-            .map(f => ({
-              id: f.facility_id as string,
-              name: f.facility.name as string,
-              is_primary: !!f.is_primary,
-            }))
-            .sort((a, b) => Number(b.is_primary) - Number(a.is_primary));
-
-          const primaryFacility = assignedFacilities.find(f => f.is_primary) || assignedFacilities[0];
-          const facilityName = primaryFacility?.name || (isAdmin ? 'Tất cả chi nhánh' : 'Chưa gán');
-          const facilityId = primaryFacility?.id;
-
-          const roleName = matchedUser.role_details?.display_name ||
-            matchedUser.role_details?.name ||
-            matchedUser.role ||
-            'User';
-
-          setCurrentUser({
-            id: Number(matchedUser.id),
-            name: matchedUser.full_name,
-            role: roleName,
-            branch: facilityName,
-            facility_id: facilityId,
-            assigned_facilities: assignedFacilities,
-            avatar: 'https://ui-avatars.com/api/?name=' + encodeURIComponent(matchedUser.full_name),
-            email: matchedUser.email,
-            phone: matchedUser.phone_number,
-            is_admin: isAdmin,
-            permissions: (matchedUser.role_details as any)?.permissions?.map((p: any) => ({
-              module: p.permission?.module,
-              action: p.permission?.action
-            })) || []
-          });
-
-          // Set a direct facility fallback so staff still get scoped data even if
-          // the branch-name sync cannot resolve immediately.
-          if (!isAdmin && facilityId) {
-            setSelectedBranch(facilityName);
-            setSelectedFacilityId(facilityId);
-          }
-        } else {
-          console.warn('[BranchContext] Matched user is null, using fallback user info');
-          // Fallback
-          setCurrentUser({
-            id: 0,
-            name: 'User',
-            role: 'Admin',
-            branch: 'Tất cả chi nhánh',
-            avatar: 'https://ui-avatars.com/api/?name=User',
-            email: '',
-            is_admin: true,
-            permissions: [{ module: '*', action: '*' }]
-          });
-        }
+      } else {
+        // Fail-closed: NEVER elevate an unmatched user to Admin
+        console.warn('[BranchContext] Matched user is null — failing closed');
+        setCurrentUser(null);
+      }
     } catch (error) {
       console.error('[BranchContext] Error fetching data:', error);
     } finally {
@@ -252,14 +260,7 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [selectedBranch, facilities, currentUser]);
 
   const can = (module: string, action: string): boolean => {
-    if (!currentUser) return false;
-    if (currentUser.is_admin) return true;
-    if (!currentUser.permissions) return false;
-
-    return currentUser.permissions.some(p =>
-      (p.module === module || p.module === '*') &&
-      (p.action === action || p.action === '*')
-    );
+    return hasPermission(currentUser, module, action);
   };
 
   const value = {

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { formatDate } from '../src/utils/dateUtils';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate } from 'react-router-dom';
 import { FinancialTransaction, TransactionType } from '../types';
 import { accountService } from '../src/services/accountService';
 import { transactionService } from '../src/services/transactionService';
@@ -16,7 +16,7 @@ type AccountType = 'Tiền mặt' | 'Ngân hàng' | 'Thẻ tín dụng';
 
 
 // Modal Component for Transaction Details
-const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotification }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void, showNotification: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void }) => {
+const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotification, isVirtualLedger }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void, showNotification: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void, isVirtualLedger?: boolean }) => {
     React.useEffect(() => {
         const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
         if (item) window.addEventListener('keydown', handleEsc);
@@ -24,9 +24,14 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotificati
     }, [item, onClose]);
     if (!item) return null;
 
-    const handleExport = () => {
-        console.log("Exporting transaction to Excel:", JSON.stringify(item, null, 2));
-        showNotification(`Đã xuất dữ liệu cho phiếu ${item.code} ra console.`, 'info');
+    const handleExport = async () => {
+        try {
+            const { excelUtils } = await import('../src/utils/excelUtils');
+            excelUtils.exportIncomeExpenseVoucherStyled(item);
+            showNotification(`Đã xuất dữ liệu cho phiếu ${item.code} ra file Excel.`, 'success');
+        } catch (err: any) {
+            showNotification(`Không thể xuất file Excel: ${err.message}`, 'error');
+        }
     };
 
     return (
@@ -69,18 +74,27 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotificati
                         <p className="text-gray-500 col-span-1 self-start">Mô tả:</p>
                         <p className="text-gray-800 col-span-2">{item.description}</p>
                     </div>
+                    {isVirtualLedger && (
+                        <div className="mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">
+                            Đây là chứng từ tổng hợp trên sổ cái công nợ. Để sửa hoặc xóa, vui lòng thao tác tại màn hình Đơn hàng hoặc Thu/Chi gốc.
+                        </div>
+                    )}
                 </div>
                 <div className="border-t p-4 flex justify-end items-center bg-gray-50 rounded-b-lg space-x-2">
                     <button onClick={handleExport} className="flex items-center sm:gap-1.5 p-2.5 sm:px-4 sm:py-2 text-sm font-medium bg-green-100 text-green-700 border border-green-200 rounded-lg hover:bg-green-200">
                         <ExportIcon className="w-4 h-4" />
                         <span className="hidden sm:inline">Xuất file</span>
                     </button>
-                    <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50">
-                        <EditIcon className="w-4 h-4" /> Sửa
-                    </button>
-                    <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50">
-                        <DeleteIcon className="w-4 h-4" /> Xóa
-                    </button>
+                    {!isVirtualLedger && (
+                        <>
+                            <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50">
+                                <EditIcon className="w-4 h-4" /> Sửa
+                            </button>
+                            <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50">
+                                <DeleteIcon className="w-4 h-4" /> Xóa
+                            </button>
+                        </>
+                    )}
                     <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300">Đóng</button>
                 </div>
             </div>
@@ -164,12 +178,9 @@ const EditAccountModal: React.FC<{ isOpen: boolean; onClose: () => void; onSave:
                             </select>
                         </div>
                         <div>
-                            <label className="block text-sm font-medium text-gray-700">Số dư ban đầu (Đầu kỳ)</label>
-                            <input type="number" name="initial_balance" value={formData.initial_balance ?? ''} onChange={handleChange} className="mt-1 w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500" placeholder="Số dư trước các giao dịch" />
-                        </div>
-                        <div>
                             <label className="block text-sm font-medium text-gray-700">Số dư hiện tại</label>
                             <input type="number" name="balance" value={formData.balance} onChange={handleChange} className="mt-1 w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500" />
+                            <p className="text-xs text-gray-500 mt-1">Lưu ý: hệ thống sẽ cập nhật trực tiếp số dư này cho tài khoản.</p>
                         </div>
                         <div>
                             <label className="block text-sm font-medium text-gray-700">Ghi chú</label>
@@ -216,6 +227,7 @@ const EditAccountModal: React.FC<{ isOpen: boolean; onClose: () => void; onSave:
 export const AdminAccountDetail: React.FC = () => {
     const { showNotification } = useNotification();
     const { accountId } = useParams<{ accountId: string }>();
+    const navigate = useNavigate();
     const [transactionsData, setTransactionsData] = useState<FinancialTransaction[]>([]);
     const [account, setAccount] = useState<AdminAccount | null>(null);
     const [loading, setLoading] = useState(true);
@@ -357,23 +369,44 @@ export const AdminAccountDetail: React.FC = () => {
         setModalItem(null);
     };
 
-    const handleConfirmTransactionDelete = () => {
-        if (itemToDelete) {
-            transactionService.deleteTransaction(itemToDelete.id).then(() => {
-                setTransactionsData(prev => prev.filter(t => t.id !== itemToDelete.id));
-                console.log("Deleted transaction:", itemToDelete.id);
-            });
-        }
+    const handleConfirmTransactionDelete = async () => {
+        if (!itemToDelete) return;
+        const target = itemToDelete;
         setItemToDelete(null);
+        try {
+            await transactionService.deleteTransaction(target.id);
+            setTransactionsData(prev => prev.filter(t => t.id !== target.id));
+            if (accountId) {
+                const accounts = await accountService.getAccounts();
+                const updated = accounts.find(a => a.id === accountId);
+                if (updated) setAccount(updated);
+            }
+            showNotification(`Đã xóa giao dịch ${target.code}`, 'success');
+        } catch (err: any) {
+            console.error('Failed to delete transaction', err);
+            showNotification('Lỗi khi xóa giao dịch: ' + (err?.message || 'Không xác định'), 'error');
+        }
     };
 
-    const handleSaveTransaction = (updatedTransaction: FinancialTransaction) => {
-        transactionService.updateTransaction(updatedTransaction.id, updatedTransaction).then(() => {
-            setTransactionsData(prev => prev.map(t => t.id === updatedTransaction.id ? updatedTransaction : t));
+    const handleSaveTransaction = async (updatedTransaction: FinancialTransaction) => {
+        try {
+            await transactionService.updateTransaction(updatedTransaction.id, updatedTransaction);
+            if (accountId) {
+                const [accounts, txns] = await Promise.all([
+                    accountService.getAccounts(),
+                    transactionService.getTransactions('All', accountId)
+                ]);
+                const found = accounts.find(a => a.id === accountId);
+                if (found) setAccount(found);
+                setTransactionsData(txns);
+            }
             setIsEditModalOpen(false);
             setTransactionToEdit(null);
             showNotification(`Đã lưu giao dịch: ${updatedTransaction.code}`, 'success');
-        });
+        } catch (err: any) {
+            console.error('Failed to update transaction', err);
+            showNotification('Lỗi khi cập nhật giao dịch: ' + (err?.message || 'Không xác định'), 'error');
+        }
     };
 
     const handleCloseEditModal = () => {
@@ -383,19 +416,15 @@ export const AdminAccountDetail: React.FC = () => {
 
     const handleSaveAccountEdit = async (updatedAccount: AdminAccount) => {
         try {
-            const initBal = updatedAccount.initial_balance !== undefined && updatedAccount.initial_balance !== null && !isNaN(Number(updatedAccount.initial_balance))
-                ? Number(updatedAccount.initial_balance)
-                : 0;
-            const computedBalance = initBal + netChange;
+            const explicitBalance = Number(updatedAccount.balance) || 0;
             const finalAccount: AdminAccount = {
                 ...updatedAccount,
-                initial_balance: initBal,
-                balance: computedBalance
+                balance: explicitBalance
             };
             await accountService.updateAccount(finalAccount.id, finalAccount);
             setAccount(finalAccount);
             setIsEditModalOpen(false);
-            showNotification(`Đã cập nhật số dư đầu kỳ thành công! Số dư thực tế: ${computedBalance.toLocaleString('vi-VN')} ₫`, 'success');
+            showNotification(`Đã cập nhật tài khoản thành công! Số dư: ${explicitBalance.toLocaleString('vi-VN')} ₫`, 'success');
         } catch (error: any) {
             console.error("Failed to update account", error);
             showNotification("Lỗi khi cập nhật tài khoản: " + (error?.message || 'Vui lòng thử lại.'), 'error');
@@ -420,11 +449,10 @@ export const AdminAccountDetail: React.FC = () => {
             await accountService.deleteAccount(account.id);
             setIsDeleteModalOpen(false);
             showNotification(`Đã xóa tài khoản: ${account.name}.`, 'success');
-            // Redirect after delete
-            window.location.href = '/admin/tai-khoan';
-        } catch (error) {
+            navigate('/admin/tai-khoan');
+        } catch (error: any) {
             console.error("Failed to delete account", error);
-            showNotification("Lỗi khi xóa tài khoản.", 'error');
+            showNotification(error?.message || "Lỗi khi xóa tài khoản.", 'error');
         }
     };
 
@@ -622,7 +650,7 @@ export const AdminAccountDetail: React.FC = () => {
                 {transactions.length === 0 && <p className="text-center py-10 text-gray-500">Không có giao dịch nào phù hợp.</p>}
             </div>
 
-            <DetailModal item={modalItem} onClose={() => setModalItem(null)} onEditClick={handleEditClick} onDeleteClick={handleDeleteClick} showNotification={showNotification} />
+            <DetailModal item={modalItem} onClose={() => setModalItem(null)} onEditClick={handleEditClick} onDeleteClick={handleDeleteClick} showNotification={showNotification} isVirtualLedger={isSpecialAccount} />
             <ConfirmationModal
                 isOpen={!!itemToDelete}
                 onClose={() => setItemToDelete(null)}

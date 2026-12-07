@@ -17,7 +17,8 @@ import VoucherModal from '../components/modals/VoucherModal';
 import SearchableSelect from '../components/ui/SearchableSelect';
 import SearchableMultiSelect from '../components/ui/SearchableMultiSelect';
 import PrintVoucherTemplate from '../components/print/PrintVoucherTemplate';
-import { formatDate } from '../src/utils/dateUtils';
+import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
+import { isManagerUser } from '../src/utils/rbac';
 import GlobalConfirmationModal from '../components/modals/ConfirmationModal';
 import { RecordHistoryModal } from '../components/modals/RecordHistoryModal';
 
@@ -46,19 +47,20 @@ const ConfirmationModal = ({ isOpen, onClose, onConfirm, title, message }: { isO
     );
 };
 
-const DetailModal = ({ item, onClose, onConfirm, onEditClick, onDeleteClick }: {
+const DetailModal = ({ item, onClose, onConfirm, onEditClick, onDeleteClick, canEdit, canDelete }: {
     item: InternalTransferVoucher | null,
     onClose: () => void,
     onConfirm: (id: string) => void,
     onEditClick: (item: InternalTransferVoucher) => void,
     onDeleteClick: (item: InternalTransferVoucher) => void,
+    canEdit: boolean,
+    canDelete: boolean,
 }) => {
     const { currentUser } = useBranch();
     const [showHistory, setShowHistory] = useState(false);
     const [isPrinting, setIsPrinting] = useState(false);
 
-    const isAdmin = currentUser?.is_admin === true ||
-        ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
+    const isAdmin = isManagerUser(currentUser);
 
     useEffect(() => {
         const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -157,13 +159,17 @@ const DetailModal = ({ item, onClose, onConfirm, onEditClick, onDeleteClick }: {
                                 Lịch sử
                             </button>
                         )}
-                        <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap">
-                            <EditIcon className="w-4 h-4" /> Sửa
-                        </button>
-                        <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-md hover:bg-red-50 whitespace-nowrap">
-                            <DeleteIcon className="w-4 h-4" /> Xóa
-                        </button>
-                        {item.status === 'PENDING' && (
+                        {canEdit && (
+                            <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap">
+                                <EditIcon className="w-4 h-4" /> Sửa
+                            </button>
+                        )}
+                        {canDelete && (
+                            <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-md hover:bg-red-50 whitespace-nowrap">
+                                <DeleteIcon className="w-4 h-4" /> Xóa
+                            </button>
+                        )}
+                        {canEdit && item.status === 'PENDING' && (
                             <button onClick={() => onConfirm(item.id)} className="px-3 py-2 text-sm font-medium text-white bg-green-600 rounded-md hover:bg-green-700 whitespace-nowrap">
                                 Xác nhận Hoàn thành
                             </button>
@@ -230,7 +236,7 @@ const EditVoucherModal = ({ isOpen, onClose, item, onSave }: { isOpen: boolean, 
     useEffect(() => {
         if (isOpen && item) {
             setCode(item.code);
-            setDate(new Date(item.transfer_date).toISOString().split('T')[0]);
+            setDate(formatDateToYYYYMMDD(item.transfer_date));
             setFromFac(item.from_facility_id);
             setToFac(item.to_facility_id);
             setStatus(item.status as any);
@@ -298,6 +304,11 @@ const EditVoucherModal = ({ isOpen, onClose, item, onSave }: { isOpen: boolean, 
         const hasNoProduct = items.some(i => !i.product);
         if (hasNoProduct) {
             showNotification("Vui lòng chọn sản phẩm cho tất cả các dòng", "warning");
+            return;
+        }
+        const hasInvalidQty = items.some(i => !i.quantity || isNaN(Number(i.quantity)) || Number(i.quantity) <= 0);
+        if (hasInvalidQty) {
+            showNotification("Số lượng sản phẩm chuyển kho phải lớn hơn 0", "warning");
             return;
         }
 
@@ -497,7 +508,7 @@ const EditVoucherModal = ({ isOpen, onClose, item, onSave }: { isOpen: boolean, 
 
 const ReportInternalTransfer: React.FC = () => {
     const { showNotification } = useNotification();
-    const { selectedFacilityId, currentUser } = useBranch();
+    const { selectedFacilityId, currentUser, can } = useBranch();
     const [vouchers, setVouchers] = useState<InternalTransferVoucher[]>([]);
     const [loading, setLoading] = useState(true);
     const [currentPage, setCurrentPage] = useState(1);
@@ -522,8 +533,7 @@ const ReportInternalTransfer: React.FC = () => {
     const fetchVouchers = async () => {
         try {
             setLoading(true);
-            const isAdmin = currentUser?.is_admin === true ||
-              ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
+            const isAdmin = isManagerUser(currentUser);
             const employeeIdFilter = !isAdmin ? currentUser?.id : undefined;
             const data = await orderService.getInternalTransfers(selectedFacilityId || undefined, employeeIdFilter);
             setVouchers(data as any[]);
@@ -557,49 +567,18 @@ const ReportInternalTransfer: React.FC = () => {
     const sortedData = useMemo(() => {
         let sortableItems = [...vouchers];
 
-        // Time filtering
-        const now = new Date();
-        let fromDate: Date | null = null;
-        let toDate: Date | null = new Date();
-        toDate.setHours(23, 59, 59, 999);
-
-        switch (timeFilter.filter) {
-            case 'Hôm nay': fromDate = new Date(); fromDate.setHours(0, 0, 0, 0); break;
-            case 'Hôm qua':
-                fromDate = new Date();
-                fromDate.setDate(fromDate.getDate() - 1);
-                fromDate.setHours(0, 0, 0, 0);
-                toDate = new Date();
-                toDate.setDate(toDate.getDate() - 1);
-                toDate.setHours(23, 59, 59, 999);
-                break;
-            case 'Tuần này': fromDate = new Date(); const dayOfWeek = fromDate.getDay(); const diff = fromDate.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1); fromDate = new Date(fromDate.setDate(diff)); fromDate.setHours(0, 0, 0, 0); break;
-            case 'Tháng này': fromDate = new Date(now.getFullYear(), now.getMonth(), 1); break;
-            case 'Quý này': const quarter = Math.floor(now.getMonth() / 3); fromDate = new Date(now.getFullYear(), quarter * 3, 1); break;
-            case 'Năm nay': fromDate = new Date(now.getFullYear(), 0, 1); break;
-            case 'Tùy chọn':
-                fromDate = timeFilter.dates?.from ? new Date(timeFilter.dates.from) : null;
-                toDate = timeFilter.dates?.to ? new Date(timeFilter.dates.to) : null;
-                if (fromDate) fromDate.setHours(0, 0, 0, 0);
-                if (toDate) toDate.setHours(23, 59, 59, 999);
-                break;
-            default: fromDate = null; toDate = null; break; // All time
-        }
-
-        if (fromDate || toDate) {
-            sortableItems = sortableItems.filter(item => {
-                const itemDate = new Date(item.transfer_date);
-                if (fromDate && itemDate < fromDate) return false;
-                if (toDate && itemDate > toDate) return false;
-                return true;
-            });
+        // Time filtering (VN local calendar)
+        const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
+        if (range.fromDate || range.toDate) {
+            sortableItems = sortableItems.filter(item => isDateInFilterRange(item.transfer_date, range));
         }
 
         // Search filtering
+        const term = searchTerm.toLowerCase();
         sortableItems = sortableItems.filter(item =>
-            item.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            (item.from_warehouse || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-            (item.to_warehouse || '').toLowerCase().includes(searchTerm.toLowerCase())
+            (item.code || '').toLowerCase().includes(term) ||
+            (item.from_warehouse || '').toLowerCase().includes(term) ||
+            (item.to_warehouse || '').toLowerCase().includes(term)
         );
 
         if (sortConfig) {
@@ -744,7 +723,10 @@ const ReportInternalTransfer: React.FC = () => {
     };
 
     const handleOpenVoucherModal = (type: string) => setVoucherModal({ isOpen: true, type });
-    const handleCloseVoucherModal = () => setVoucherModal({ isOpen: false, type: '' });
+    const handleCloseVoucherModal = () => {
+        setVoucherModal({ isOpen: false, type: '' });
+        fetchVouchers();
+    };
 
     return (
         <>
@@ -875,6 +857,8 @@ const ReportInternalTransfer: React.FC = () => {
                 onConfirm={handleConfirmCompletion}
                 onEditClick={handleEditClick}
                 onDeleteClick={handleDeleteClick}
+                canEdit={can('inventory', 'edit')}
+                canDelete={can('inventory', 'delete')}
             />
             <EditVoucherModal
                 isOpen={isEditModalOpen}

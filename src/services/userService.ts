@@ -4,16 +4,19 @@ import { isHkdSite } from '../utils/tenant';
 
 export const userService = {
     async getUsers(): Promise<User[]> {
-        console.log('[userService] Starting getUsers()...');
-
-        // Get all users with their roles
-        // Note: vgvina_users has BOTH:
-        // - role (TEXT) - legacy column with values like "admin", "user"
-        // - role_id (UUID) - new column for joining with vgvina_roles (may be NULL)
+        // Explicit safe column list — NEVER select password_hash
         const { data: usersData, error: usersError } = await supabase
             .from('vgvina_users')
             .select(`
-                *,
+                id,
+                username,
+                full_name,
+                email,
+                phone_number,
+                role,
+                role_id,
+                status,
+                created_at,
                 role_details:role_id (
                     id,
                     name,
@@ -26,9 +29,6 @@ export const userService = {
             console.error('[userService] Error fetching users:', usersError);
             throw usersError;
         }
-
-        console.log('[userService] Fetched users data:', usersData);
-        console.log('[userService] Sample user:', usersData?.[0]);
 
         // Then, get all user-facility mappings
         const { data: userFacilitiesData, error: facilitiesError } = await supabase
@@ -45,10 +45,7 @@ export const userService = {
 
         if (facilitiesError) {
             console.error('[userService] Error fetching user facilities:', facilitiesError);
-            // Don't throw, just continue without facility data
         }
-
-        console.log('[userService] Fetched facilities data:', userFacilitiesData);
 
         // Create a map of user_id -> facility_name for quick lookup
         const userFacilityMap = new Map<number, string>();
@@ -60,18 +57,12 @@ export const userService = {
             });
         }
 
-        console.log('[userService] Facility map:', Object.fromEntries(userFacilityMap));
-
-        const mappedUsers = usersData.map((item: any) => {
-            // Determine role display name
-            // Priority: role_details.display_name > role_details.name > role (TEXT column)
+        const mappedUsers = (usersData || []).map((item: any) => {
             const roleDisplayName = item.role_details?.display_name ||
                 item.role_details?.name ||
                 item.role ||
                 'Chưa có role';
 
-            // Determine if user is admin
-            // Check both: role_details.is_admin (from vgvina_roles) OR role === 'admin' (TEXT column)
             const isAdmin = item.role_details?.is_admin === true ||
                 item.role === 'admin' ||
                 item.role === 'Admin';
@@ -86,23 +77,36 @@ export const userService = {
                 role: roleDisplayName,
                 email: item.email,
                 role_id: item.role_id,
-                is_admin: isAdmin
+                is_admin: isAdmin,
+                username: item.username
             };
         });
-
-        console.log('[userService] Mapped users:', mappedUsers);
-        console.log('[userService] Sample mapped user:', mappedUsers[0]);
 
         return mappedUsers;
     },
 
     /**
-     * Assign role to user
+     * Assign role to user (keeps both role_id and legacy role column in sync)
      */
     async assignRole(userId: number, roleId: string): Promise<void> {
+        let roleDisplayName: string | undefined;
+        if (roleId) {
+            const { data: roleRow } = await supabase
+                .from('vgvina_roles')
+                .select('name, display_name')
+                .eq('id', roleId)
+                .maybeSingle();
+            roleDisplayName = roleRow?.display_name || roleRow?.name;
+        }
+
+        const updateFields: Record<string, any> = { role_id: roleId };
+        if (roleDisplayName) {
+            updateFields.role = roleDisplayName;
+        }
+
         const { error } = await supabase
             .from('vgvina_users')
-            .update({ role_id: roleId })
+            .update(updateFields)
             .eq('id', userId);
 
         if (error) {
@@ -260,7 +264,6 @@ export const userService = {
         primaryFacilityId?: string;
         username: string;
     }): Promise<any> {
-        console.log('[userService] Creating user:', userData);
         const isHkd = isHkdSite();
 
         // 1. Check if username already exists
@@ -269,24 +272,31 @@ export const userService = {
             throw new Error(`Tên đăng nhập "${userData.username}" đã tồn tại trong hệ thống. Vui lòng chọn tên khác.`);
         }
 
-        // 2. Insert into vgvina_users
+        let roleDisplayName: string | undefined;
+        if (userData.roleId) {
+            const { data: roleRow } = await supabase
+                .from('vgvina_roles')
+                .select('name, display_name')
+                .eq('id', userData.roleId)
+                .maybeSingle();
+            roleDisplayName = roleRow?.display_name || roleRow?.name;
+        }
+
+        // 2. Insert into vgvina_users (NEVER store plaintext password_hash on client)
         const insertData: any = {
             email: userData.email,
             username: userData.username,
             full_name: userData.fullName,
             phone_number: userData.phone,
             role_id: userData.roleId || null,
+            ...(roleDisplayName ? { role: roleDisplayName } : {}),
             status: 'Active',
         };
-
-        if (isHkd && userData.password) {
-            insertData.password_hash = userData.password;
-        }
 
         const { data: newUser, error: dbError } = await supabase
             .from('vgvina_users')
             .insert(insertData)
-            .select()
+            .select('id, username, email, full_name, phone_number, role, role_id, status')
             .single();
 
         if (dbError) {
@@ -314,7 +324,22 @@ export const userService = {
             await supabase.from('vgvina_user_facilities').insert(rows);
         }
 
-        // 3. Attempt to create Auth User via RPC if password provided (only for main site)
+        // 4a. HKD: hash password on server via RPC into hkd.vgvina_user_credentials
+        if (isHkd && userData.password && newUser) {
+            const token = localStorage.getItem('hkd_session_token') || '';
+            const { error: hkdPwError } = await supabase.rpc('set_hkd_user_password', {
+                p_token: token,
+                p_target_user_id: newUser.id,
+                p_new_password: userData.password
+            });
+            if (hkdPwError) {
+                await supabase.from('vgvina_user_facilities').delete().eq('user_id', newUser.id);
+                await supabase.from('vgvina_users').delete().eq('id', newUser.id);
+                throw new Error('Lỗi đặt mật khẩu HKD: ' + hkdPwError.message);
+            }
+        }
+
+        // 4b. Main site: Create Auth User via RPC if password provided
         if (!isHkd && userData.password) {
             const { error: rpcError } = await supabase.rpc('admin_create_user', {
                 email: userData.email,
@@ -351,13 +376,22 @@ export const userService = {
         const isHkd = isHkdSite();
 
         if (isHkd) {
-            const { data, error } = await supabase
+            const { data: userRow, error: lookupErr } = await supabase
                 .from('vgvina_users')
-                .update({ password_hash: newPassword })
+                .select('id')
                 .eq('email', email)
-                .select();
+                .maybeSingle();
+            if (lookupErr || !userRow) {
+                throw new Error('Không tìm thấy tài khoản người dùng HKD.');
+            }
+            const token = localStorage.getItem('hkd_session_token') || '';
+            const { error } = await supabase.rpc('set_hkd_user_password', {
+                p_token: token,
+                p_target_user_id: userRow.id,
+                p_new_password: newPassword
+            });
             if (error) throw error;
-            return data;
+            return { success: true };
         }
 
         // Try RPC first
@@ -390,19 +424,15 @@ export const userService = {
         const isHkd = isHkdSite();
 
         if (isHkd) {
-            const { data, error } = await supabase
-                .from('vgvina_users')
-                .select('password_hash')
-                .or(`email.eq.${email},username.eq.${email}`)
-                .single();
-            if (error || !data || data.password_hash !== oldPassword) {
-                throw new Error('Mật khẩu cũ không chính xác.');
+            const token = localStorage.getItem('hkd_session_token') || '';
+            const { error } = await supabase.rpc('change_hkd_own_password', {
+                p_token: token,
+                p_old_password: oldPassword,
+                p_new_password: newPassword
+            });
+            if (error) {
+                throw new Error(error.message || 'Mật khẩu cũ không chính xác.');
             }
-            const { error: updateError } = await supabase
-                .from('vgvina_users')
-                .update({ password_hash: newPassword })
-                .or(`email.eq.${email},username.eq.${email}`);
-            if (updateError) throw updateError;
             return;
         }
 

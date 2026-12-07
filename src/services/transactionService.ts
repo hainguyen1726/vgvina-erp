@@ -3,6 +3,7 @@ import { FinancialTransaction, TransactionType } from '../../types';
 import { debtService } from './debtService';
 import { accountService } from './accountService';
 import { fetchAllRows } from '../utils/supabasePagination';
+import { computeTransactionUpdateDeltas } from '../utils/transactionBalanceCore';
 
 export const transactionService = {
     async revertDebtTransactions(partnerId: string, type: 'INCOME' | 'EXPENSE', amount: number) {
@@ -358,7 +359,7 @@ export const transactionService = {
     },
 
     async updateTransaction(id: string, updates: Partial<FinancialTransaction>) {
-        // 1. Fetch old transaction to reverse its effect
+        // 1. Fetch old transaction to reverse/diff its effect accurately
         const { data: oldTxn, error: fetchError } = await supabase
             .from('vgvina_financial_transactions')
             .select('amount, type, account_id, partner_id, facility_id, employee_id, code')
@@ -370,22 +371,42 @@ export const transactionService = {
             throw fetchError;
         }
 
+        const updatePayload: Record<string, any> = {
+            amount: updates.amount,
+            description: updates.description,
+            transaction_date: updates.transaction_date,
+            category_id: updates.categoryId || null,
+            account_id: updates.accountId || null,
+            partner_id: updates.partnerId !== undefined ? (updates.partnerId || null) : undefined
+        };
+        if (updates.type !== undefined) {
+            updatePayload.type = updates.type;
+        }
+        if (Array.isArray(updates.employee_ids)) {
+            updatePayload.employee_id = updates.employee_ids.length > 0 ? updates.employee_ids[0] : null;
+        }
+
         // 2. Update the transaction
         const { data: updatedTxn, error } = await supabase
             .from('vgvina_financial_transactions')
-            .update({
-                amount: updates.amount,
-                description: updates.description,
-                transaction_date: updates.transaction_date,
-                category_id: updates.categoryId,
-                account_id: updates.accountId,
-                partner_id: updates.partnerId !== undefined ? (updates.partnerId || null) : undefined
-            })
+            .update(updatePayload)
             .eq('id', id)
             .select('amount, type, account_id, partner_id, facility_id, employee_id, code, transaction_date')
             .single();
 
         if (error) throw error;
+
+        // 2b. Sync assignees table when employee_ids provided
+        if (Array.isArray(updates.employee_ids)) {
+            await supabase.from('vgvina_transaction_assignees').delete().eq('transaction_id', id);
+            if (updates.employee_ids.length > 0) {
+                const assigneeRows = updates.employee_ids.map(empId => ({
+                    transaction_id: id,
+                    employee_id: empId
+                }));
+                await supabase.from('vgvina_transaction_assignees').insert(assigneeRows);
+            }
+        }
 
         // 3. Synchronize date to related virtual transactions if updated
         if (updates.transaction_date) {
@@ -399,31 +420,18 @@ export const transactionService = {
             }
         }
 
-        // 3. Update Account Balances atomically
+        // 4. Update Account Balances atomically (handles amount, account, AND type changes)
         if (oldTxn && updatedTxn) {
-            // Case A: Changed the account entirely
-            if (oldTxn.account_id !== updatedTxn.account_id) {
-                if (oldTxn.account_id) {
-                    const oldAmt = Number(oldTxn.amount) || 0;
-                    const oldReverseDelta = oldTxn.type === TransactionType.INCOME ? -oldAmt : oldAmt;
-                    await accountService.adjustAccountBalance(oldTxn.account_id, oldReverseDelta);
-                }
-                if (updatedTxn.account_id) {
-                    const newAmt = Number(updatedTxn.amount) || 0;
-                    const newApplyDelta = updatedTxn.type === TransactionType.INCOME ? newAmt : -newAmt;
-                    await accountService.adjustAccountBalance(updatedTxn.account_id, newApplyDelta);
-                }
-            }
-            // Case B: Same account, amount might have changed
-            else if (oldTxn.account_id && Number(oldTxn.amount) !== Number(updatedTxn.amount)) {
-                const oldAmt = Number(oldTxn.amount) || 0;
-                const newAmt = Number(updatedTxn.amount) || 0;
-                const difference = newAmt - oldAmt;
-                const delta = oldTxn.type === TransactionType.INCOME ? difference : -difference;
-                await accountService.adjustAccountBalance(oldTxn.account_id, delta);
+            const deltas = computeTransactionUpdateDeltas(oldTxn, updatedTxn);
+            for (const { accountId, delta } of deltas) {
+                await accountService.adjustAccountBalance(accountId, delta);
             }
 
-            // Case C: Partner changed
+            // Reconcile partner debts whenever partner, amount, or transaction type changed
+            const amountOrTypeChanged =
+                Number(oldTxn.amount) !== Number(updatedTxn.amount) ||
+                oldTxn.type !== updatedTxn.type;
+
             if (oldTxn.partner_id !== updatedTxn.partner_id) {
                 if (oldTxn.partner_id) {
                     await debtService.reconcilePartnerDebts(oldTxn.partner_id, 'Hệ thống');
@@ -431,9 +439,7 @@ export const transactionService = {
                 if (updatedTxn.partner_id) {
                     await debtService.reconcilePartnerDebts(updatedTxn.partner_id, 'Hệ thống');
                 }
-            }
-            // Case D: Same partner, but amount changed
-            else if (oldTxn.partner_id && Number(oldTxn.amount) !== Number(updatedTxn.amount)) {
+            } else if (oldTxn.partner_id && amountOrTypeChanged) {
                 await debtService.reconcilePartnerDebts(oldTxn.partner_id, 'Hệ thống');
             }
         }

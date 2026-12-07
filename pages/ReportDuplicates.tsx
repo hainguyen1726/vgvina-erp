@@ -1,12 +1,15 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import FilterBar from '../components/ui/FilterBar';
-import { formatDate } from '../src/utils/dateUtils';
+import { formatDate, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
+import { isManagerUser } from '../src/utils/rbac';
 import { FinancialTransaction, TransactionType } from '../types';
 import { ArrowUpIcon, ChevronDownIcon, ArrowsUpDownIcon, EditIcon, DeleteIcon, ChevronLeftIcon, ChevronRightIcon, ExportIcon } from '../components/icons/Icons';
 import EditTransactionModal from '../components/modals/EditTransactionModal';
 import Pagination from '../components/ui/Pagination';
 import { transactionService } from '../src/services/transactionService';
 import { useNotification } from '../contexts/NotificationContext';
+import { useBranch } from '../contexts/BranchContext';
+import { excelUtils } from '../src/utils/excelUtils';
 
 // Confirmation Modal Component
 interface ConfirmationModalProps {
@@ -46,7 +49,7 @@ const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ isOpen, onClose, 
 };
 
 // Modal Component for Transaction Details
-const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotification }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void, showNotification: (message: string, type: 'success' | 'error' | 'warning' | 'info') => void }) => {
+const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotification, canEdit, canDelete }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void, showNotification: (message: string, type: 'success' | 'error' | 'warning' | 'info') => void, canEdit: boolean, canDelete: boolean }) => {
   React.useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     if (item) window.addEventListener('keydown', handleEsc);
@@ -55,8 +58,12 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotificati
   if (!item) return null;
 
   const handleExport = () => {
-    console.log("Exporting transaction to Excel:", JSON.stringify(item, null, 2));
-    showNotification(`Đã xuất dữ liệu cho phiếu ${item.code} ra file Excel.`, 'success');
+    try {
+      excelUtils.exportIncomeExpenseVoucherStyled(item);
+      showNotification(`Đã xuất dữ liệu cho phiếu ${item.code} ra file Excel.`, 'success');
+    } catch (err: any) {
+      showNotification(`Không thể xuất file Excel: ${err.message}`, 'error');
+    }
   };
 
   return (
@@ -84,12 +91,16 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotificati
               <ExportIcon className="w-4 h-4" />
               <span className="hidden sm:inline">Xuất file</span>
             </button>
-            <button onClick={() => onEditClick(item)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50">
-              <EditIcon className="w-4 h-4" /> Sửa
-            </button>
-            <button onClick={() => onDeleteClick(item)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-red-50 text-red-700 border border-red-200 rounded-md hover:bg-red-100">
-              <DeleteIcon className="w-4 h-4" /> Xóa
-            </button>
+            {canEdit && (
+              <button onClick={() => onEditClick(item)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50">
+                <EditIcon className="w-4 h-4" /> Sửa
+              </button>
+            )}
+            {canDelete && (
+              <button onClick={() => onDeleteClick(item)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-red-50 text-red-700 border border-red-200 rounded-md hover:bg-red-100">
+                <DeleteIcon className="w-4 h-4" /> Xóa
+              </button>
+            )}
           </div>
           <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-gray-200 text-gray-800 rounded-md hover:bg-gray-300">Đóng</button>
         </div>
@@ -124,6 +135,7 @@ const findDuplicates = (transactions: FinancialTransaction[]) => {
 
 const ReportDuplicates: React.FC = () => {
   const { showNotification } = useNotification();
+  const { selectedFacilityId, currentUser, can } = useBranch();
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [timeFilter, setTimeFilter] = useState<{ filter: string; dates?: { from: Date; to: Date } }>({ filter: 'All time' });
@@ -139,13 +151,19 @@ const ReportDuplicates: React.FC = () => {
 
   useEffect(() => {
     fetchTransactions();
-  }, []);
+  }, [selectedFacilityId, currentUser?.id]);
 
   const fetchTransactions = async () => {
     try {
       setLoading(true);
-      const data = await transactionService.getTransactions();
-      setTransactions(data);
+      const employeeIdFilter = !isManagerUser(currentUser) ? currentUser?.id : undefined;
+      const data = await transactionService.getTransactions(
+        'All',
+        undefined,
+        selectedFacilityId || undefined,
+        employeeIdFilter
+      );
+      setTransactions(data.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC'));
     } catch (error) {
       console.error("Failed to fetch transactions", error);
       showNotification("Không thể tải danh sách giao dịch", "error");
@@ -182,41 +200,9 @@ const ReportDuplicates: React.FC = () => {
   const duplicateGroups = useMemo(() => {
     let filteredTxs = transactions;
 
-    const now = new Date();
-    let fromDate: Date | null = null;
-    let toDate: Date | null = new Date();
-    toDate.setHours(23, 59, 59, 999);
-
-    switch (timeFilter.filter) {
-      case 'Hôm nay': fromDate = new Date(); fromDate.setHours(0, 0, 0, 0); break;
-      case 'Hôm qua':
-        fromDate = new Date();
-        fromDate.setDate(fromDate.getDate() - 1);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = new Date();
-        toDate.setDate(toDate.getDate() - 1);
-        toDate.setHours(23, 59, 59, 999);
-        break;
-      case 'Tuần này': fromDate = new Date(); const dayOfWeek = fromDate.getDay(); const diff = fromDate.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1); fromDate = new Date(fromDate.setDate(diff)); fromDate.setHours(0, 0, 0, 0); break;
-      case 'Tháng này': fromDate = new Date(now.getFullYear(), now.getMonth(), 1); break;
-      case 'Quý này': const quarter = Math.floor(now.getMonth() / 3); fromDate = new Date(now.getFullYear(), quarter * 3, 1); break;
-      case 'Năm nay': fromDate = new Date(now.getFullYear(), 0, 1); break;
-      case 'Tùy chọn':
-        fromDate = timeFilter.dates?.from ? new Date(timeFilter.dates.from) : null;
-        toDate = timeFilter.dates?.to ? new Date(timeFilter.dates.to) : null;
-        if (fromDate) fromDate.setHours(0, 0, 0, 0);
-        if (toDate) toDate.setHours(23, 59, 59, 999);
-        break;
-      default: fromDate = null; toDate = null; break;
-    }
-
-    if (fromDate || toDate) {
-      filteredTxs = filteredTxs.filter(t => {
-        const transactionDate = new Date(t.transaction_date);
-        if (fromDate && transactionDate < fromDate) return false;
-        if (toDate && transactionDate > toDate) return false;
-        return true;
-      });
+    const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
+    if (range.fromDate || range.toDate) {
+      filteredTxs = filteredTxs.filter(t => isDateInFilterRange(t.transaction_date, range));
     }
 
     const groups = findDuplicates(filteredTxs);
@@ -427,6 +413,8 @@ const ReportDuplicates: React.FC = () => {
         onEditClick={handleEditClick}
         onDeleteClick={handleDeleteClick}
         showNotification={showNotification}
+        canEdit={can('financial_transactions', 'edit')}
+        canDelete={can('financial_transactions', 'delete')}
       />
       <ConfirmationModal
         isOpen={!!itemToDelete}

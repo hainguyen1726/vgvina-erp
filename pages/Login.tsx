@@ -17,55 +17,50 @@ export default function Login() {
         setLoading(true);
         setError('');
 
+        const trimmedIdentifier = identifier.trim();
+
         if (isHkd) {
-            // HKD custom database authentication flow
-            const { data: userData, error: lookupError } = await supabase
-                .from('vgvina_users')
-                .select('*')
-                .eq('username', identifier)
-                .maybeSingle();
+            // HKD secure server-side bcrypt verification + session token RPC
+            const { data: loginRes, error: rpcError } = await supabase
+                .rpc('verify_hkd_login', {
+                    p_username: trimmedIdentifier,
+                    p_password: password
+                });
 
-            if (lookupError || !userData) {
-                setError('Tên đăng nhập không tồn tại');
+            if (rpcError || !loginRes || (loginRes as any).error) {
+                setError((loginRes as any)?.error || 'Sai tên đăng nhập hoặc mật khẩu');
                 setLoading(false);
                 return;
             }
 
-            if (userData.password_hash !== password) {
-                setError('Sai mật khẩu');
+            const token = (loginRes as any).token;
+            if (!token) {
+                setError('Không thể tạo phiên đăng nhập');
                 setLoading(false);
                 return;
             }
 
-            localStorage.setItem('hkd_user', JSON.stringify({
-                id: userData.id,
-                username: userData.username,
-                email: userData.email,
-                role: userData.role,
-                full_name: userData.full_name
-            }));
+            localStorage.setItem('hkd_session_token', token);
+            localStorage.removeItem('hkd_user');
             setLoading(false);
             navigate('/dashboard');
             return;
         }
 
-        let email = identifier;
+        let email = trimmedIdentifier;
 
-        // If identifier doesn't contain @, it's a username - lookup email
-        if (!identifier.includes('@')) {
-            const { data: userData, error: lookupError } = await supabase
-                .from('vgvina_users')
-                .select('email')
-                .eq('username', identifier)
-                .single();
+        // If identifier doesn't contain @, resolve email via SECURITY DEFINER RPC (safe with strict RLS)
+        if (!trimmedIdentifier.includes('@')) {
+            const { data: resolvedEmail, error: lookupError } = await supabase
+                .rpc('resolve_login_email', { p_username: trimmedIdentifier });
 
-            if (lookupError || !userData) {
+            if (lookupError || !resolvedEmail) {
                 setError('Tên đăng nhập không tồn tại');
                 setLoading(false);
                 return;
             }
 
-            email = userData.email;
+            email = resolvedEmail;
         }
 
         // Login with email

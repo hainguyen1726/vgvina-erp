@@ -94,7 +94,7 @@ const FacilityDropdown: React.FC<{
     const facility = facilities.find(f => f.name === facilityName);
 
     try {
-      await userService.assignFacilities(userId, facility.id ? [facility.id] : [], facility.id);
+      await userService.assignFacilities(userId, facility?.id ? [facility.id] : [], facility?.id);
       onUpdate();
     } catch (error) {
       console.error('Failed to update facility:', error);
@@ -117,34 +117,16 @@ const FacilityDropdown: React.FC<{
   );
 };
 
-// Role Dropdown Component with save functionality
+// Role Dropdown Component with save functionality (uses pre-loaded roles list — no N+1 queries)
 const RoleDropdown: React.FC<{
-  userId: number;
+  userId: number | string;
   initialRoleId: string | null;
   initialRoleName: string;
+  roles: Array<{ id: string; name: string; display_name: string }>;
   onUpdate: () => void;
-}> = ({ userId, initialRoleId, initialRoleName, onUpdate }) => {
+}> = ({ userId, initialRoleId, initialRoleName, roles, onUpdate }) => {
   const { showNotification } = useNotification();
-  const [roles, setRoles] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    fetchRoles();
-  }, []);
-
-  const fetchRoles = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('vgvina_roles')
-        .select('id, name, display_name')
-        .order('created_at', { ascending: true });
-
-      if (error) throw error;
-      setRoles(data || []);
-    } catch (err) {
-      console.error('Error fetching roles for dropdown:', err);
-    }
-  };
 
   const handleChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
     const roleId = e.target.value;
@@ -152,20 +134,7 @@ const RoleDropdown: React.FC<{
 
     setLoading(true);
     try {
-      // Find the selected role to get its display name (for legacy column update)
-      const selectedRole = roles.find(r => r.id === roleId);
-      const roleDisplayName = selectedRole?.display_name || selectedRole?.name || 'User';
-
-      // Update BOTH role_id (new system) and role (legacy column)
-      const { error } = await supabase
-        .from('vgvina_users')
-        .update({
-          role_id: roleId,
-          role: roleDisplayName // Keep legacy column in sync for display consistency
-        })
-        .eq('id', userId);
-
-      if (error) throw error;
+      await userService.assignRole(Number(userId), roleId);
       onUpdate();
     } catch (error) {
       console.error('Failed to update role:', error);
@@ -207,6 +176,7 @@ const RoleDropdown: React.FC<{
 const Users: React.FC = () => {
   const [members, setMembers] = useState<User[]>([]);
   const [facilities, setFacilities] = useState<Facility[]>([]);
+  const [roles, setRoles] = useState<Array<{ id: string; name: string; display_name: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusTab, setStatusTab] = useState<'ACTIVE' | 'PENDING' | 'INACTIVE' | 'ALL'>('ACTIVE');
@@ -223,7 +193,20 @@ const Users: React.FC = () => {
   useEffect(() => {
     fetchUsers();
     fetchFacilities();
+    fetchRoles();
   }, []);
+
+  const fetchRoles = async () => {
+    try {
+      const { data, error } = await supabase
+        .from('vgvina_roles')
+        .select('id, name, display_name')
+        .order('created_at', { ascending: true });
+      if (!error && data) setRoles(data);
+    } catch (err) {
+      console.error('Failed to fetch roles:', err);
+    }
+  };
 
   const fetchUsers = async () => {
     try {
@@ -326,12 +309,22 @@ const Users: React.FC = () => {
 
   const handleApprove = async (member: User) => {
     try {
+      // Assign default non-admin RBAC role ('nhanvien') so approved user receives valid permissions
+      const defaultRole =
+        roles.find(r => r.name === 'nhanvien') ||
+        roles.find(r => r.name !== 'admin' && r.display_name !== 'Quản trị viên');
+
+      const updatePayload: Record<string, any> = {
+        status: EmployeeStatus.DANG_LAM_VIEC,
+        role: defaultRole?.display_name || defaultRole?.name || 'user'
+      };
+      if (defaultRole?.id) {
+        updatePayload.role_id = defaultRole.id;
+      }
+
       const { error } = await supabase
         .from('vgvina_users')
-        .update({
-          status: EmployeeStatus.DANG_LAM_VIEC,
-          role: 'user'
-        })
+        .update(updatePayload)
         .eq('id', member.id);
 
       if (error) throw error;
@@ -510,7 +503,7 @@ const Users: React.FC = () => {
                           ) : isInactive ? (
                             <span className="text-xs text-gray-500 italic">Đã khóa tài khoản</span>
                           ) : (
-                            <RoleDropdown userId={member.id} initialRoleId={member.role_id} initialRoleName={member.role} onUpdate={fetchUsers} />
+                            <RoleDropdown userId={member.id} initialRoleId={member.role_id} initialRoleName={member.role} roles={roles} onUpdate={fetchUsers} />
                           )}
                         </div>
                       </div>

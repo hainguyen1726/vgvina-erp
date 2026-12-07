@@ -10,6 +10,7 @@ import { accountService } from '../../src/services/accountService';
 import { useBranch } from '../../contexts/BranchContext';
 import { useNotification } from '../../contexts/NotificationContext';
 import { TransactionType } from '../../types';
+import { formatDateToYYYYMMDD } from '../../src/utils/dateUtils';
 
 interface ImportTransactionsModalProps {
   isOpen: boolean;
@@ -185,11 +186,20 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
   const parseExcelDate = (dateVal: any): string | null => {
     if (!dateVal) return null;
     if (typeof dateVal === 'number') {
-      const date = new Date(Math.round((dateVal - 25569) * 86400 * 1000));
-      if (!isNaN(date.getTime())) return date.toISOString();
+      // Excel serial number is days since 1899-12-30 in local calendar; extract UTC calendar parts to avoid +7h shift
+      const utcMs = Math.round((dateVal - 25569) * 86400 * 1000);
+      const d = new Date(utcMs);
+      if (!isNaN(d.getTime())) {
+        const y = d.getUTCFullYear();
+        const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const day = String(d.getUTCDate()).padStart(2, '0');
+        return `${y}-${m}-${day}T12:00:00+07:00`;
+      }
     }
     if (dateVal instanceof Date) {
-      if (!isNaN(dateVal.getTime())) return dateVal.toISOString();
+      if (!isNaN(dateVal.getTime())) {
+        return `${formatDateToYYYYMMDD(dateVal)}T12:00:00+07:00`;
+      }
     }
     if (typeof dateVal === 'string') {
       const trimmed = dateVal.trim();
@@ -197,32 +207,30 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
       const dmyRegex = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/;
       const dmyMatch = trimmed.match(dmyRegex);
       if (dmyMatch) {
-        const day = Number(dmyMatch[1]);
-        const month = Number(dmyMatch[2]);
-        const year = Number(dmyMatch[3]);
-        const hour = dmyMatch[4] ? Number(dmyMatch[4]) : 12;
-        const min = dmyMatch[5] ? Number(dmyMatch[5]) : 0;
-        const sec = dmyMatch[6] ? Number(dmyMatch[6]) : 0;
-        const date = new Date(year, month - 1, day, hour, min, sec);
-        if (!isNaN(date.getTime())) return date.toISOString();
+        const day = String(Number(dmyMatch[1])).padStart(2, '0');
+        const month = String(Number(dmyMatch[2])).padStart(2, '0');
+        const year = dmyMatch[3];
+        const hour = dmyMatch[4] ? String(Number(dmyMatch[4])).padStart(2, '0') : '12';
+        const min = dmyMatch[5] ? String(Number(dmyMatch[5])).padStart(2, '0') : '00';
+        const sec = dmyMatch[6] ? String(Number(dmyMatch[6])).padStart(2, '0') : '00';
+        return `${year}-${month}-${day}T${hour}:${min}:${sec}+07:00`;
       }
 
       // Match YYYY-MM-DD HH:mm:ss or YYYY-MM-DD
       const ymdRegex = /^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/;
       const ymdMatch = trimmed.match(ymdRegex);
       if (ymdMatch) {
-        const year = Number(ymdMatch[1]);
-        const month = Number(ymdMatch[2]);
-        const day = Number(ymdMatch[3]);
-        const hour = ymdMatch[4] ? Number(ymdMatch[4]) : 12;
-        const min = ymdMatch[5] ? Number(ymdMatch[5]) : 0;
-        const sec = ymdMatch[6] ? Number(ymdMatch[6]) : 0;
-        const date = new Date(year, month - 1, day, hour, min, sec);
-        if (!isNaN(date.getTime())) return date.toISOString();
+        const year = ymdMatch[1];
+        const month = String(Number(ymdMatch[2])).padStart(2, '0');
+        const day = String(Number(ymdMatch[3])).padStart(2, '0');
+        const hour = ymdMatch[4] ? String(Number(ymdMatch[4])).padStart(2, '0') : '12';
+        const min = ymdMatch[5] ? String(Number(ymdMatch[5])).padStart(2, '0') : '00';
+        const sec = ymdMatch[6] ? String(Number(ymdMatch[6])).padStart(2, '0') : '00';
+        return `${year}-${month}-${day}T${hour}:${min}:${sec}+07:00`;
       }
 
       const parsed = new Date(trimmed);
-      if (!isNaN(parsed.getTime())) return parsed.toISOString();
+      if (!isNaN(parsed.getTime())) return `${formatDateToYYYYMMDD(parsed)}T12:00:00+07:00`;
     }
     return null;
   };
@@ -323,11 +331,14 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
           });
         }
 
-        // 5. Validate 'Danh mục'
+        // 5. Validate 'Danh mục' (must also match transaction type when type is valid)
         const categoryName = String(row['Danh mục'] || '').trim();
-        const matchedCategory = categories.find(
+        const categoryByName = categories.filter(
           (c) => c.name.toLowerCase() === categoryName.toLowerCase()
         );
+        const matchedCategory = type
+          ? categoryByName.find((c) => c.type === type) || (categoryByName.length === 1 && !categoryByName[0].type ? categoryByName[0] : undefined)
+          : categoryByName[0];
         if (!categoryName) {
           validationErrors.push({
             row: rowNum,
@@ -335,12 +346,19 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
             value: '',
             message: 'Danh mục thu/chi không được để trống.',
           });
-        } else if (!matchedCategory) {
+        } else if (categoryByName.length === 0) {
           validationErrors.push({
             row: rowNum,
             field: 'Danh mục',
             value: categoryName,
             message: `Danh mục '${categoryName}' không tồn tại trên hệ thống.`,
+          });
+        } else if (!matchedCategory) {
+          validationErrors.push({
+            row: rowNum,
+            field: 'Danh mục',
+            value: categoryName,
+            message: `Danh mục '${categoryName}' không khớp với loại phiếu '${typeStr}'.`,
           });
         }
 
@@ -365,7 +383,7 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
 
         // 7. Validate 'Chi nhánh'
         const facilityName = String(row['Chi nhánh'] || '').trim();
-        let facilityId = selectedFacilityId || '';
+        let facilityId = selectedFacilityId || currentUser?.facility_id || '';
         if (facilityName) {
           const matchedFacility = facilities.find(
             (f) => f.name.toLowerCase() === facilityName.toLowerCase()
@@ -380,6 +398,13 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
           } else {
             facilityId = matchedFacility.id;
           }
+        } else if (!facilityId) {
+          validationErrors.push({
+            row: rowNum,
+            field: 'Chi nhánh',
+            value: '',
+            message: 'Vui lòng điền cột "Chi nhánh" trong file hoặc chọn chi nhánh cụ thể trên thanh lọc trước khi import.',
+          });
         }
 
         // 8. Validate 'Nhân viên'

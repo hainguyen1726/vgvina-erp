@@ -12,7 +12,8 @@ import { orderService } from '../src/services/orderService';
 import { useBranch } from '../contexts/BranchContext';
 import { DeleteIcon, PlusIcon, ExportIcon, EditIcon, ArrowsUpDownIcon, ArrowUpIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
 import { useNotification } from '../contexts/NotificationContext';
-import { formatDate } from '../src/utils/dateUtils';
+import { formatDate, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
+import { isManagerUser } from '../src/utils/rbac';
 import { RecordHistoryModal } from '../components/modals/RecordHistoryModal';
 
 // Confirmation Modal
@@ -41,14 +42,13 @@ const ConfirmationModal = ({ isOpen, onClose, onConfirm, title, message }: { isO
 };
 
 // Detail Modal
-const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: ScrappingVoucher | null, onClose: () => void, onEditClick: (item: ScrappingVoucher) => void, onDeleteClick: (item: ScrappingVoucher) => void }) => {
+const DetailModal = ({ item, onClose, onDeleteClick, canDelete }: { item: ScrappingVoucher | null, onClose: () => void, onDeleteClick: (item: ScrappingVoucher) => void, canDelete: boolean }) => {
     const { showNotification } = useNotification();
     const { currentUser } = useBranch();
     const [showHistory, setShowHistory] = useState(false);
     const [isPrinting, setIsPrinting] = useState(false);
 
-    const isAdmin = currentUser?.is_admin === true ||
-        ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
+    const isAdmin = isManagerUser(currentUser);
 
     useEffect(() => {
         const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -86,9 +86,25 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: Scra
 
     if (!item) return null;
 
-    const handleExport = () => {
-        console.log("Exporting scrapping voucher to Excel:", JSON.stringify(item, null, 2));
-        showNotification(`Đã xuất dữ liệu cho phiếu ${item.code} ra console.`, 'info');
+    const handleExport = async () => {
+        if (!item) return;
+        try {
+            const { excelUtils } = await import('../src/utils/excelUtils');
+            const rows = (item.items || []).map((i, idx) => ({
+                'STT': idx + 1,
+                'Mã phiếu': item.code,
+                'Ngày hủy': formatDate(item.scrapping_date),
+                'Sản phẩm': i.product?.name || '',
+                'Số lượng': i.quantity,
+                'Giá trị': i.value,
+                'Lý do': item.reason,
+                'Ghi chú': i.notes || ''
+            }));
+            excelUtils.exportToExcel(rows, `PhieuHuyHang_${item.code}`, 'PhieuHuyHang');
+            showNotification(`Đã xuất phiếu ${item.code} ra file Excel.`, 'success');
+        } catch (err: any) {
+            showNotification('Lỗi xuất file Excel: ' + err.message, 'error');
+        }
     };
 
     return (
@@ -131,8 +147,9 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: Scra
                     <button onClick={handleExport} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-green-100 text-green-700 border border-green-200 rounded-lg hover:bg-green-200 whitespace-nowrap">
                         <ExportIcon className="w-4 h-4" /> Xuất file
                     </button>
-                    <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50 whitespace-nowrap"><EditIcon className="w-4 h-4" /> Sửa</button>
-                    <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"><DeleteIcon className="w-4 h-4" /> Xóa</button>
+                    {canDelete && (
+                        <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"><DeleteIcon className="w-4 h-4" /> Xóa</button>
+                    )}
                     <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 whitespace-nowrap">Đóng</button>
                 </div>
             </div>
@@ -165,7 +182,7 @@ const allColumns = [
 
 const ReportScrapping: React.FC = () => {
     const { showNotification } = useNotification();
-    const { selectedFacilityId, currentUser } = useBranch();
+    const { selectedFacilityId, currentUser, can } = useBranch();
     const [vouchers, setVouchers] = useState<ScrappingVoucher[]>([]);
     const [loading, setLoading] = useState(true);
     const [currentPage, setCurrentPage] = useState(1);
@@ -190,9 +207,7 @@ const ReportScrapping: React.FC = () => {
     const fetchVouchers = async () => {
         try {
             setLoading(true);
-            const isAdmin = currentUser?.is_admin === true ||
-              ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
-            const employeeIdFilter = !isAdmin ? currentUser?.id : undefined;
+            const employeeIdFilter = !isManagerUser(currentUser) ? currentUser?.id : undefined;
             const data = await orderService.getScrappingVouchers(selectedFacilityId || undefined, employeeIdFilter);
             setVouchers(data as any[]);
 
@@ -225,48 +240,17 @@ const ReportScrapping: React.FC = () => {
     const sortedData = useMemo(() => {
         let sortableItems = [...vouchers];
 
-        // Time filtering
-        const now = new Date();
-        let fromDate: Date | null = null;
-        let toDate: Date | null = new Date();
-        toDate.setHours(23, 59, 59, 999);
-
-        switch (timeFilter.filter) {
-            case 'Hôm nay': fromDate = new Date(); fromDate.setHours(0, 0, 0, 0); break;
-            case 'Hôm qua':
-                fromDate = new Date();
-                fromDate.setDate(fromDate.getDate() - 1);
-                fromDate.setHours(0, 0, 0, 0);
-                toDate = new Date();
-                toDate.setDate(toDate.getDate() - 1);
-                toDate.setHours(23, 59, 59, 999);
-                break;
-            case 'Tuần này': fromDate = new Date(); const dayOfWeek = fromDate.getDay(); const diff = fromDate.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1); fromDate = new Date(fromDate.setDate(diff)); fromDate.setHours(0, 0, 0, 0); break;
-            case 'Tháng này': fromDate = new Date(now.getFullYear(), now.getMonth(), 1); break;
-            case 'Quý này': const quarter = Math.floor(now.getMonth() / 3); fromDate = new Date(now.getFullYear(), quarter * 3, 1); break;
-            case 'Năm nay': fromDate = new Date(now.getFullYear(), 0, 1); break;
-            case 'Tùy chọn':
-                fromDate = timeFilter.dates?.from ? new Date(timeFilter.dates.from) : null;
-                toDate = timeFilter.dates?.to ? new Date(timeFilter.dates.to) : null;
-                if (fromDate) fromDate.setHours(0, 0, 0, 0);
-                if (toDate) toDate.setHours(23, 59, 59, 999);
-                break;
-            default: fromDate = null; toDate = null; break; // All time
-        }
-
-        if (fromDate || toDate) {
-            sortableItems = sortableItems.filter(item => {
-                const itemDate = new Date(item.scrapping_date);
-                if (fromDate && itemDate < fromDate) return false;
-                if (toDate && itemDate > toDate) return false;
-                return true;
-            });
+        // Time filtering (VN local calendar)
+        const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
+        if (range.fromDate || range.toDate) {
+            sortableItems = sortableItems.filter(item => isDateInFilterRange(item.scrapping_date, range));
         }
 
         // Search filtering
+        const term = searchTerm.toLowerCase();
         sortableItems = sortableItems.filter(item =>
-            item.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            item.reason.toLowerCase().includes(searchTerm.toLowerCase())
+            (item.code || '').toLowerCase().includes(term) ||
+            (item.reason || '').toLowerCase().includes(term)
         );
 
         if (sortConfig) {
@@ -292,9 +276,43 @@ const ReportScrapping: React.FC = () => {
     const totalPages = Math.ceil(sortedData.length / itemsPerPage);
     const paginatedData = sortedData.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
-    const handleEditClick = (item: ScrappingVoucher) => { console.log("Editing:", item.id); setModalItem(null); };
     const handleDeleteClick = (item: ScrappingVoucher) => setItemToDelete(item);
-    const handleConfirmDelete = () => { if (itemToDelete) console.log("Deleting:", itemToDelete.id); setItemToDelete(null); setModalItem(null); };
+    const handleConfirmDelete = async () => {
+        if (!itemToDelete) return;
+        try {
+            await orderService.deleteScrappingVoucher(itemToDelete.id);
+            showNotification(`Đã xóa phiếu hủy "${itemToDelete.code}" và hoàn lại tồn kho.`, 'success');
+            await fetchVouchers();
+        } catch (error: any) {
+            console.error('Failed to delete scrapping voucher:', error);
+            showNotification('Lỗi khi xóa phiếu hủy: ' + (error?.message || 'Không xác định'), 'error');
+        } finally {
+            setItemToDelete(null);
+            setModalItem(null);
+        }
+    };
+
+    const handleExportAll = async () => {
+        if (sortedData.length === 0) {
+            showNotification('Không có dữ liệu để xuất.', 'warning');
+            return;
+        }
+        try {
+            const { excelUtils } = await import('../src/utils/excelUtils');
+            const rows = sortedData.map((item, idx) => ({
+                'STT': idx + 1,
+                'Ngày hủy': formatDate(item.scrapping_date),
+                'Mã phiếu': item.code,
+                'Giá trị hủy': item.total_value || 0,
+                'Lý do': item.reason,
+                'Người tạo': item.creator_user || ''
+            }));
+            excelUtils.exportToExcel(rows, `BaoCaoHuyHang_${getTodayYYYYMMDD()}`, 'HuyHang');
+            showNotification('Đang tải xuống file Excel báo cáo hủy hàng...', 'success');
+        } catch (err: any) {
+            showNotification('Lỗi xuất file Excel: ' + err.message, 'error');
+        }
+    };
 
     const renderCell = (item: ScrappingVoucher, columnKey: string) => {
         switch (columnKey) {
@@ -331,8 +349,8 @@ const ReportScrapping: React.FC = () => {
             <TableActions
                 onSearch={setSearchTerm} searchPlaceholder="Tìm theo mã phiếu, người tạo..."
                 primaryActions={[
-                    { label: 'Tạo phiếu hủy hàng', icon: <PlusIcon />, onClick: () => setVoucherModal({ isOpen: true, type: 'scrapping-voucher' }) },
-                    { label: 'Xuất file', icon: <ExportIcon />, onClick: () => { }, variant: 'secondary' },
+                    ...(can('inventory', 'create') ? [{ label: 'Tạo phiếu hủy hàng', icon: <PlusIcon />, onClick: () => setVoucherModal({ isOpen: true, type: 'scrapping-voucher' }) }] : []),
+                    { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportAll, variant: 'secondary' },
                 ]}
                 columns={allColumns} visibleColumns={visibleColumns} onVisibleColumnsChange={setVisibleColumns}
             />
@@ -412,9 +430,16 @@ const ReportScrapping: React.FC = () => {
                 />
             </div>
 
-            <DetailModal item={modalItem} onClose={() => setModalItem(null)} onEditClick={handleEditClick} onDeleteClick={handleDeleteClick} />
+            <DetailModal item={modalItem} onClose={() => setModalItem(null)} onDeleteClick={handleDeleteClick} canDelete={can('inventory', 'delete')} />
             <ConfirmationModal isOpen={!!itemToDelete} onClose={() => setItemToDelete(null)} onConfirm={handleConfirmDelete} title="Xác nhận Xóa Phiếu Hủy" message={`Bạn có chắc chắn muốn xóa phiếu "${itemToDelete?.code}"?`} />
-            <VoucherModal isOpen={voucherModal.isOpen} voucherType={voucherModal.type} onClose={() => setVoucherModal({ isOpen: false, type: '' })} />
+            <VoucherModal
+                isOpen={voucherModal.isOpen}
+                voucherType={voucherModal.type}
+                onClose={() => {
+                    setVoucherModal({ isOpen: false, type: '' });
+                    fetchVouchers();
+                }}
+            />
         </>
     );
 };

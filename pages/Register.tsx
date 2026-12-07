@@ -83,35 +83,21 @@ export default function Register() {
             return;
         }
 
-        // 1. Check if username already exists
-        const { data: existingUser } = await supabase
-            .from('vgvina_users')
-            .select('username')
-            .eq('username', username)
-            .single();
-
-        if (existingUser) {
-            setError('Tên đăng nhập đã tồn tại');
-            setLoading(false);
-            return;
-        }
+        const trimmedUsername = username.trim();
+        const trimmedEmail = email.trim();
 
         if (isHkd) {
-            // HKD custom database registration (bypass Supabase Auth)
-            const { error: userError } = await supabase
-                .from('vgvina_users')
-                .insert({
-                    username,
-                    email,
-                    full_name: fullName,
-                    phone_number: phone,
-                    role: 'Guest',
-                    status: 'Pending',
-                    password_hash: password
-                });
+            // HKD secure registration via server-side bcrypt RPC
+            const { data: regRes, error: regErr } = await supabase.rpc('register_hkd_user', {
+                p_username: trimmedUsername,
+                p_email: trimmedEmail,
+                p_full_name: fullName.trim(),
+                p_phone: phone.trim(),
+                p_password: password
+            });
 
-            if (userError) {
-                setError('Không thể tạo hồ sơ người dùng: ' + userError.message);
+            if (regErr || (regRes as any)?.error) {
+                setError((regRes as any)?.error || ('Không thể tạo hồ sơ người dùng: ' + regErr?.message));
                 setLoading(false);
             } else {
                 setLoading(false);
@@ -120,62 +106,58 @@ export default function Register() {
             return;
         }
 
+        // 1. Check if username already exists via SECURITY DEFINER RPC (safe with strict RLS)
+        const { data: isAvailable, error: availErr } = await supabase
+            .rpc('check_username_available', { p_username: trimmedUsername });
+
+        if (!availErr && isAvailable === false) {
+            setError('Tên đăng nhập đã tồn tại');
+            setLoading(false);
+            return;
+        }
+
         // 2. Create Supabase Auth user (without email confirmation)
         const { data: authData, error: authError } = await supabase.auth.signUp({
-            email,
+            email: trimmedEmail,
             password,
             options: {
                 emailRedirectTo: window.location.origin,
                 data: {
-                    full_name: fullName,
-                    app_name: 'vgvina', // Tag to identify the source application
+                    full_name: fullName.trim(),
+                    app_name: 'vgvina',
                 }
             }
         });
 
         if (authError) {
-            // Log warning but store error to show if user is null
             console.warn('Auth Error:', authError.message);
-
-            // If we strictly need a user object and don't get one, we must show this error
-            // Don't suppress it blindly anymore
         }
 
         // CRITICAL: Ensure Auth User was actually created
         if (!authData.user || authError) {
             console.error('Registration failed:', authError);
             const msg = authError?.message || 'Không có phản hồi từ hệ thống xác thực.';
-
-            // Helpful message for the specific email issue
             if (msg.includes('confirmation') || msg.includes('email')) {
                 setError(`Lỗi cấu hình Email: ${msg}. (Server chưa bật Auto Confirm?)`);
             } else {
                 setError(`Đăng ký thất bại: ${msg}`);
             }
-
             setLoading(false);
             return;
         }
 
-        // 3. Create entry in vgvina_users
-        const { error: userError } = await supabase
-            .from('vgvina_users')
-            .insert({
-                // Link with Auth User ID if possible, but currently we use separate ID
-                // Ideally we should store auth_id here
-                username,
-                email,
-                full_name: fullName,
-                phone_number: phone,
-                role: 'Guest', // Default role, admin will approve
-                status: 'Pending',
-            });
+        // 3. Create pending entry in vgvina_users via SECURITY DEFINER RPC
+        const { error: userError } = await supabase.rpc('register_pending_user', {
+            p_username: trimmedUsername,
+            p_email: trimmedEmail,
+            p_full_name: fullName.trim(),
+            p_phone: phone.trim()
+        });
 
         if (userError) {
             setError('Không thể tạo hồ sơ người dùng: ' + userError.message);
             setLoading(false);
         } else {
-            // Success - show modal
             setLoading(false);
             setShowSuccessModal(true);
         }

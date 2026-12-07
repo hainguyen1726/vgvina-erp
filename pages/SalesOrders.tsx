@@ -10,11 +10,12 @@ import { Page, SalesOrder, PurchaseOrder, OrderStatus, OrderItem, TransactionTyp
 import { orderService } from '../src/services/orderService';
 import { partnerService } from '../src/services/partnerService';
 import { productService } from '../src/services/productService';
+import { accountService } from '../src/services/accountService';
 import { supabase } from '../src/supabaseClient';
 import PrintVoucherTemplate from '../components/print/PrintVoucherTemplate';
 // import { salesOrders as mockSalesOrders, purchaseOrders as mockPurchaseOrders } from '../data/mockData';
 import { DonHangIcon, ThuChiIcon, CongNoIcon, PlusIcon, ExportIcon, EditIcon, DeleteIcon, KhoIcon, ArrowUpIcon, ChevronDownIcon, ArrowsUpDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
-import { formatDate, formatDateToYYYYMMDD } from '../src/utils/dateUtils';
+import { formatDate, formatDateToYYYYMMDD, getTodayYYYYMMDD } from '../src/utils/dateUtils';
 import { excelUtils } from '../src/utils/excelUtils';
 import { useNotification } from '../contexts/NotificationContext';
 import { useBranch } from '../contexts/BranchContext';
@@ -551,14 +552,14 @@ const ReportInventoryTransactions: React.FC = () => {
           return;
         }
 
-        // Fetch partners, products, and financial accounts for mapping
+        // Fetch partners, products, and real accounts from vgvina_accounts
         const [partnersList, productsList, accountsList] = await Promise.all([
           partnerService.getPartners(),
           productService.getProducts(),
-          supabase.from('vgvina_financial_accounts').select('id, name')
+          accountService.getAccounts()
         ]);
 
-        const accounts = accountsList.data || [];
+        const accounts = (accountsList || []).filter(a => a.name !== 'TK KN' && a.name !== 'TK Nợ NCC');
         const errors: string[] = [];
         const mappedOrders: any[] = [];
 
@@ -617,7 +618,7 @@ const ReportInventoryTransactions: React.FC = () => {
             continue;
           }
 
-          // Parse date
+          // Parse date (VN timezone-safe)
           let rawOrderDate = String(firstRow['Ngày đặt'] || firstRow['order_date'] || '').trim();
           let orderDate = '';
           if (rawOrderDate) {
@@ -627,7 +628,10 @@ const ReportInventoryTransactions: React.FC = () => {
               const utc_value = utc_days * 86400;
               const date_info = new Date(utc_value * 1000);
               if (!isNaN(date_info.getTime())) {
-                orderDate = date_info.toISOString().split('T')[0];
+                const y = date_info.getUTCFullYear();
+                const m = String(date_info.getUTCMonth() + 1).padStart(2, '0');
+                const d = String(date_info.getUTCDate()).padStart(2, '0');
+                orderDate = `${y}-${m}-${d}`;
               }
             } else {
               // Strip time parts separated by space or 'T'
@@ -663,15 +667,12 @@ const ReportInventoryTransactions: React.FC = () => {
               }
 
               if (!matched) {
-                const parsedDate = new Date(cleanDateStr);
-                if (!isNaN(parsedDate.getTime())) {
-                  orderDate = parsedDate.toISOString().split('T')[0];
-                }
+                orderDate = formatDateToYYYYMMDD(cleanDateStr);
               }
             }
           }
           if (!orderDate) {
-            orderDate = new Date().toISOString().split('T')[0]; // Default to today
+            orderDate = getTodayYYYYMMDD(); // Default to today in VN local date
           }
 
           // Parse status
@@ -756,11 +757,22 @@ const ReportInventoryTransactions: React.FC = () => {
           const subtotal = orderItems.reduce((sum, it) => sum + (it.quantity * it.price), 0);
           const totalAmount = Math.max(0, subtotal - discount);
 
+          const targetFacilityId =
+            selectedFacilityId ||
+            (currentUser as any)?.facility_id ||
+            (currentUser as any)?.assigned_facilities?.[0]?.id ||
+            '';
+
+          if (!targetFacilityId) {
+            errors.push(`Phiếu ${code} (Dòng ${lineNum}): Vui lòng chọn một Chi nhánh cụ thể trên thanh bộ lọc trước khi import Excel.`);
+            continue;
+          }
+
           mappedOrders.push({
             code,
             partnerId: partner.id,
             partnerName: partner.name,
-            facilityId: selectedFacilityId || (currentUser as any)?.facility_id || '00000000-0000-0000-0000-000000000000',
+            facilityId: targetFacilityId,
             assignedUserIds: currentUser ? [String(currentUser.id)] : [],
             orderDate,
             status,

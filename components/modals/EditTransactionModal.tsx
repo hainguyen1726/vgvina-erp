@@ -5,6 +5,7 @@ import { userService } from '../../src/services/userService';
 import { accountService } from '../../src/services/accountService';
 import { transactionService } from '../../src/services/transactionService';
 import ConfirmationModal from './ConfirmationModal';
+import { formatDateToYYYYMMDD, getTodayYYYYMMDD } from '../../src/utils/dateUtils';
 
 interface EditTransactionModalProps {
     isOpen: boolean;
@@ -67,8 +68,14 @@ const EditTransactionModal: React.FC<EditTransactionModalProps> = ({ isOpen, onC
     }, [formData?.type, incomeCats, expenseCats]);
 
     useEffect(() => {
-        if (isOpen) {
-            setFormData(transaction ? { ...transaction } : null);
+        if (isOpen && transaction) {
+            setFormData({
+                ...transaction,
+                transaction_date: formatDateToYYYYMMDD(transaction.transaction_date),
+                employee_name: transaction.employee_name || transaction.employee_names?.[0] || ''
+            });
+        } else if (isOpen) {
+            setFormData(null);
         }
     }, [isOpen, transaction]);
 
@@ -98,15 +105,19 @@ const EditTransactionModal: React.FC<EditTransactionModalProps> = ({ isOpen, onC
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         if (formData) {
+            const numericAmount = parseFloat(String(formData.amount)) || 0;
+            if (numericAmount <= 0) {
+                alert('Số tiền phải lớn hơn 0.');
+                return;
+            }
             const proceed = () => {
                 onSave({
                     ...formData,
-                    amount: parseFloat(String(formData.amount)) || 0
+                    amount: numericAmount
                 });
             };
 
-            const now = new Date();
-            const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+            const todayStr = getTodayYYYYMMDD();
             if (formData.transaction_date > todayStr) {
                 setFutureDateWarning({
                     isOpen: true,
@@ -149,7 +160,7 @@ const EditTransactionModal: React.FC<EditTransactionModalProps> = ({ isOpen, onC
                             </div>
                             <div className="space-y-1">
                                 <label className="font-medium text-gray-700">Số tiền</label>
-                                <input type="number" name="amount" value={formData.amount} onChange={handleAmountChange} className="w-full p-2 border border-gray-300 rounded-md" required />
+                                <input type="number" min="1" name="amount" value={formData.amount} onChange={handleAmountChange} className="w-full p-2 border border-gray-300 rounded-md" required />
                             </div>
                             <div className="space-y-1">
                                 <label className="font-medium text-gray-700">Hạng mục <span className="text-red-500">*</span></label>
@@ -170,7 +181,9 @@ const EditTransactionModal: React.FC<EditTransactionModalProps> = ({ isOpen, onC
                                 <label className="font-medium text-gray-700">Tài khoản</label>
                                 <select name="accountId" value={formData.accountId} onChange={handleChange} className="w-full p-2 border border-gray-300 rounded-md">
                                     <option value="">Chọn tài khoản</option>
-                                    {accountsList.map(acc => <option key={acc.id} value={acc.id}>{acc.name}</option>)}
+                                    {accountsList
+                                        .filter(acc => (acc.name !== 'TK KN' && acc.name !== 'TK Nợ NCC') || acc.id === formData.accountId)
+                                        .map(acc => <option key={acc.id} value={acc.id}>{acc.name}</option>)}
                                 </select>
                             </div>
                             <div className="space-y-1">
@@ -197,11 +210,21 @@ const EditTransactionModal: React.FC<EditTransactionModalProps> = ({ isOpen, onC
                                 <label className="font-medium text-gray-700">Nhân viên</label>
                                 <select
                                     name="employee_name"
-                                    value={formData.employee_name}
-                                    onChange={handleChange}
-                                    className="w-full p-2 border border-gray-300 rounded-md" required>
+                                    value={formData.employee_ids?.[0] || usersList.find(u => u.full_name === (formData.employee_name || formData.employee_names?.[0]))?.id || ''}
+                                    onChange={(e) => {
+                                        const selectedId = e.target.value;
+                                        const emp = usersList.find(u => String(u.id) === String(selectedId));
+                                        setFormData(prev => prev ? {
+                                            ...prev,
+                                            employee_ids: selectedId ? [String(selectedId)] : [],
+                                            employee_names: emp ? [emp.full_name] : [],
+                                            employee_name: emp ? emp.full_name : ''
+                                        } : null);
+                                    }}
+                                    className="w-full p-2 border border-gray-300 rounded-md"
+                                >
                                     <option value="">Chọn nhân viên</option>
-                                    {usersList.map(u => <option key={u.id} value={u.full_name}>{u.full_name}</option>)}
+                                    {usersList.map(u => <option key={u.id} value={u.id}>{u.full_name}</option>)}
                                 </select>
                             </div>
                             <div className="space-y-1 md:col-span-2">

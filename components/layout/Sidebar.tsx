@@ -5,6 +5,7 @@ import { DashboardIcon, ThuChiIcon, CongNoIcon, DoiTacIcon, BaoCaoIcon, AdminIco
 import { useBranch } from '../../contexts/BranchContext';
 import { supabase } from '../../src/supabaseClient';
 import { isHkdSite } from '../../src/utils/tenant';
+import { isAdminUser, hasAnyCreateVoucherPermission } from '../../src/utils/rbac';
 
 interface SidebarProps {
   onCollapsedChange?: (isCollapsed: boolean) => void;
@@ -13,14 +14,17 @@ interface SidebarProps {
 const Sidebar: React.FC<SidebarProps> = ({ onCollapsedChange }) => {
   const { currentUser, can } = useBranch();
 
-  const isAdmin =
-    currentUser?.is_admin === true ||
-    currentUser?.role?.toLowerCase() === 'admin' ||
-    currentUser?.role === 'Admin' ||
-    currentUser?.role === 'Quản trị viên';
+  const isAdmin = isAdminUser(currentUser);
 
   const handleLogout = async () => {
     if (isHkdSite()) {
+      const token = localStorage.getItem('hkd_session_token');
+      if (token) {
+        try {
+          await supabase.rpc('logout_hkd_session', { p_token: token });
+        } catch {}
+      }
+      localStorage.removeItem('hkd_session_token');
       localStorage.removeItem('hkd_user');
     } else {
       await supabase.auth.signOut();
@@ -34,7 +38,7 @@ const Sidebar: React.FC<SidebarProps> = ({ onCollapsedChange }) => {
   const baseMenuItems = [
     { name: Page.Dashboard, path: '/dashboard', icon: <DashboardIcon />, visible: true },
     { name: Page.ThuChi, path: '/thu-chi', icon: <ThuChiIcon />, visible: can('financial_transactions', 'view') },
-    { name: Page.TaoPhieu, path: '/tao-phieu', icon: <PlusIcon />, visible: true },
+    { name: Page.TaoPhieu, path: '/tao-phieu', icon: <PlusIcon />, visible: hasAnyCreateVoucherPermission(currentUser) },
     { name: Page.CongNo, path: '/cong-no', icon: <CongNoIcon />, visible: can('debt', 'view') },
     { name: Page.CanhBaoNo, path: '/canh-bao-no', icon: <BaoCaoIcon />, visible: can('debt', 'view') },
     { name: Page.DoiTac, path: '/doi-tac', icon: <DoiTacIcon />, visible: can('partners', 'view') },

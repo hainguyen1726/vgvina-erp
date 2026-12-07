@@ -9,6 +9,9 @@ import { useBranch } from '../contexts/BranchContext';
 import { excelUtils } from '../src/utils/excelUtils';
 import { supabase } from '../src/supabaseClient';
 import { userService } from '../src/services/userService';
+import { fetchAllRows } from '../src/utils/supabasePagination';
+import { getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
+import { isManagerUser } from '../src/utils/rbac';
 
 const allColumns = [
   { key: 'name', label: 'Khách hàng' },
@@ -99,11 +102,7 @@ const DebtAgingReport: React.FC = () => {
   const { selectedFacilityId, selectedBranch, currentUser } = useBranch();
   const { showNotification } = useNotification();
   
-  const isManager = useMemo(() => {
-    if (!currentUser) return false;
-    const adminRoles = ['admin', 'Admin', 'Quản trị viên', 'Quản lý Chi nhánh', 'Kế toán HO', 'Kế toán', 'Ban Lãnh đạo'];
-    return currentUser.is_admin === true || adminRoles.includes(currentUser.role);
-  }, [currentUser]);
+  const isManager = useMemo(() => isManagerUser(currentUser), [currentUser]);
 
   // State quản lý dữ liệu
   const [salesOrders, setSalesOrders] = useState<any[]>([]);
@@ -113,7 +112,6 @@ const DebtAgingReport: React.FC = () => {
   // State bộ lọc và UI
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSaleId, setSelectedSaleId] = useState('');
-  const [selectedBranchId, setSelectedBranchId] = useState('');
   const [activeTab, setActiveTab] = useState<'CUSTOMER' | 'SALE'>('CUSTOMER');
   const [timeFilter, setTimeFilter] = useState<{ filter: string; dates?: { from: Date; to: Date } }>({ filter: 'Tháng này' });
   
@@ -146,83 +144,88 @@ const DebtAgingReport: React.FC = () => {
         .filter(a => a.name === 'TK KN' || a.name === 'TK Nợ NCC')
         .map(a => a.id);
 
-      // 2. Query đơn hàng bán COMPLETED/DELIVERED
-      let ordersQuery = supabase
-        .from('vgvina_sales_orders')
-        .select(`
-          id,
-          code,
-          order_date,
-          total_amount,
-          amount_paid,
-          status,
-          facility_id,
-          customer_id,
-          vgvina_facilities(name),
-          customer:customer_id(
+      // 2. Query đơn hàng bán COMPLETED/DELIVERED (có phân trang fetchAllRows)
+      const currentFacilityId = selectedFacilityId || undefined;
+      const ordersData = await fetchAllRows<any>((from, to) => {
+        let ordersQuery = supabase
+          .from('vgvina_sales_orders')
+          .select(`
             id,
-            name,
-            payment_due_days,
-            payment_term,
-            assigned_user_id
-          )
-        `)
-        .in('status', [OrderStatus.COMPLETED, OrderStatus.DELIVERED])
-        .order('order_date', { ascending: true });
+            code,
+            order_date,
+            total_amount,
+            amount_paid,
+            status,
+            facility_id,
+            customer_id,
+            vgvina_facilities(name),
+            customer:customer_id(
+              id,
+              name,
+              payment_due_days,
+              payment_term,
+              assigned_user_id
+            )
+          `)
+          .in('status', [OrderStatus.COMPLETED, OrderStatus.DELIVERED])
+          .order('order_date', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to);
 
-      const currentFacilityId = selectedFacilityId || selectedBranchId;
-      if (currentFacilityId) {
-        ordersQuery = ordersQuery.eq('facility_id', currentFacilityId);
-      }
+        if (currentFacilityId) {
+          ordersQuery = ordersQuery.eq('facility_id', currentFacilityId);
+        }
+        return ordersQuery;
+      });
 
-      const { data: ordersData, error: ordersError } = await ordersQuery;
-      if (ordersError) throw ordersError;
+      // 3. Query các phiếu thu tiền mặt/chuyển khoản thực tế (INCOME, loại trừ TK KN / TK Nợ NCC)
+      // Không lọc cứng facility_id ở bước lấy tiền thu để không bỏ sót thanh toán về tài khoản chung (facility_id IS NULL)
+      const txnsData = await fetchAllRows<any>((from, to) => {
+        let txnQuery = supabase
+          .from('vgvina_financial_transactions')
+          .select('id, partner_id, amount, transaction_date, facility_id')
+          .eq('type', 'INCOME')
+          .order('transaction_date', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to);
 
-      // 3. Query các phiếu thu tiền mặt thực tế (INCOME, loại trừ TK KN)
-      let txnQuery = supabase
-        .from('vgvina_financial_transactions')
-        .select('id, partner_id, amount, transaction_date')
-        .eq('type', 'INCOME')
-        .order('transaction_date', { ascending: true });
+        if (debtAccountIds.length > 0) {
+          txnQuery = txnQuery.not('account_id', 'in', `(${debtAccountIds.join(',')})`);
+        }
+        return txnQuery;
+      });
 
-      if (currentFacilityId) {
-        txnQuery = txnQuery.eq('facility_id', currentFacilityId);
-      }
-
-      if (debtAccountIds.length > 0) {
-        txnQuery = txnQuery.not('account_id', 'in', `(${debtAccountIds.join(',')})`);
-      }
-
-      const { data: txnsData } = await txnQuery;
-
-      // 4. Query các phiếu trả hàng khách hàng
-      let returnQuery = supabase
-        .from('vgvina_return_vouchers')
-        .select(`
-          id, code, return_date, return_fee, discount, status, related_order_id,
-          items:vgvina_return_voucher_items ( quantity, price )
-        `)
-        .in('status', ['COMPLETED', 'APPROVED']);
-
-      const { data: returnsData } = await returnQuery;
+      // 4. Query các phiếu trả hàng khách hàng (chỉ trừ công nợ khi handling_method === 'Trừ công nợ')
+      const returnsData = await fetchAllRows<any>((from, to) =>
+        supabase
+          .from('vgvina_return_vouchers')
+          .select(`
+            id, code, return_date, return_fee, discount, status, handling_method, related_order_id,
+            items:vgvina_return_voucher_items ( quantity, price )
+          `)
+          .in('status', ['COMPLETED', 'APPROVED'])
+          .eq('handling_method', 'Trừ công nợ')
+          .order('id', { ascending: true })
+          .range(from, to)
+      );
 
       // Tổng hợp tiền đã thanh toán thực tế per khách hàng
+      // Khi đang lọc 1 chi nhánh, chỉ tính thanh toán thuộc chi nhánh đó HOẶC thanh toán chung (facility_id IS NULL)
       const creditByPartner: Record<string, number> = {};
       (txnsData || []).forEach(t => {
         if (!t.partner_id) return;
+        if (currentFacilityId && t.facility_id && t.facility_id !== currentFacilityId) return;
         creditByPartner[t.partner_id] = (creditByPartner[t.partner_id] || 0) + (Number(t.amount) || 0);
       });
 
-      const salesOrderIds = (ordersData || []).map(s => s.id);
+      const salesOrderMap = new Map((ordersData || []).map(s => [s.id, s]));
       (returnsData || []).forEach(r => {
-        if (salesOrderIds.includes(r.related_order_id)) {
-          const itemsTotal = (r.items || []).reduce((sum: number, item: any) => 
+        const order = salesOrderMap.get(r.related_order_id);
+        if (order && order.customer_id) {
+          const itemsTotal = (r.items || []).reduce((sum: number, item: any) =>
             sum + Math.round(Number(item.quantity || 0) * Number(item.price || 0)), 0);
           const netTotal = itemsTotal - Number(r.return_fee || 0) - Number(r.discount || 0);
-          const order = (ordersData || []).find(s => s.id === r.related_order_id);
-          if (order && order.customer_id) {
-            creditByPartner[order.customer_id] = (creditByPartner[order.customer_id] || 0) + netTotal;
-          }
+          creditByPartner[order.customer_id] = (creditByPartner[order.customer_id] || 0) + netTotal;
         }
       });
 
@@ -277,7 +280,7 @@ const DebtAgingReport: React.FC = () => {
 
   useEffect(() => {
     fetchDebtData();
-  }, [selectedFacilityId, selectedBranchId]);
+  }, [selectedFacilityId]);
 
   // Xử lý thay đổi kích thước màn hình
   useEffect(() => {
@@ -299,86 +302,12 @@ const DebtAgingReport: React.FC = () => {
     setCurrentPage(1);
   };
 
-  // Lọc danh sách đơn hàng nợ theo khoảng thời gian được chọn
+  // Lọc danh sách đơn hàng nợ theo khoảng thời gian được chọn (VN calendar)
   const filteredByTimeSalesOrders = useMemo(() => {
     if (!timeFilter || timeFilter.filter === 'All time') return salesOrders;
-
-    const now = new Date();
-    let fromDate: Date | null = null;
-    let toDate: Date | null = new Date();
-    toDate.setHours(23, 59, 59, 999);
-
-    switch (timeFilter.filter) {
-      case 'Hôm nay':
-        fromDate = new Date();
-        fromDate.setHours(0, 0, 0, 0);
-        break;
-      case 'Hôm qua':
-        fromDate = new Date();
-        fromDate.setDate(fromDate.getDate() - 1);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = new Date();
-        toDate.setDate(toDate.getDate() - 1);
-        toDate.setHours(23, 59, 59, 999);
-        break;
-      case 'Tuần này': {
-        const day = now.getDay();
-        const diff = now.getDate() - (day === 0 ? 6 : day - 1);
-        fromDate = new Date(now);
-        fromDate.setDate(diff);
-        fromDate.setHours(0, 0, 0, 0);
-        break;
-      }
-      case 'Tháng này':
-        fromDate = new Date(now.getFullYear(), now.getMonth(), 1);
-        fromDate.setHours(0, 0, 0, 0);
-        break;
-      case 'Tháng trước':
-        fromDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
-        break;
-      case 'Quý này': {
-        const quarter = Math.floor(now.getMonth() / 3);
-        fromDate = new Date(now.getFullYear(), quarter * 3, 1);
-        fromDate.setHours(0, 0, 0, 0);
-        break;
-      }
-      case 'Quý trước': {
-        const lastQuarter = Math.floor(now.getMonth() / 3) - 1;
-        fromDate = new Date(now.getFullYear(), lastQuarter * 3, 1);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = new Date(now.getFullYear(), (lastQuarter + 1) * 3, 0, 23, 59, 59, 999);
-        break;
-      }
-      case 'Năm nay':
-        fromDate = new Date(now.getFullYear(), 0, 1);
-        fromDate.setHours(0, 0, 0, 0);
-        break;
-      case 'Năm trước':
-        fromDate = new Date(now.getFullYear() - 1, 0, 1);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = new Date(now.getFullYear() - 1, 11, 31, 23, 59, 59, 999);
-        break;
-      case 'Tùy chọn':
-        if (timeFilter.dates) {
-          fromDate = new Date(timeFilter.dates.from);
-          fromDate.setHours(0, 0, 0, 0);
-          toDate = new Date(timeFilter.dates.to);
-          toDate.setHours(23, 59, 59, 999);
-        }
-        break;
-      default:
-        return salesOrders;
-    }
-
-    return salesOrders.filter(order => {
-      if (!order.order_date) return false;
-      const orderDate = new Date(order.order_date);
-      if (fromDate && orderDate < fromDate) return false;
-      if (toDate && orderDate > toDate) return false;
-      return true;
-    });
+    const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
+    if (!range.fromDate && !range.toDate) return salesOrders;
+    return salesOrders.filter(order => isDateInFilterRange(order.order_date, range));
   }, [salesOrders, timeFilter]);
 
   // Tính toán và cấu trúc lại dữ liệu nợ theo Khách hàng
@@ -578,7 +507,7 @@ const DebtAgingReport: React.FC = () => {
     excelUtils.exportDebtAgingReport(
       exportCustData, 
       exportSaleData, 
-      `BaoCaoCongNo_${new Date().toISOString().split('T')[0]}`,
+      `BaoCaoCongNo_${getTodayYYYYMMDD()}`,
       selectedBranch || 'Tất cả chi nhánh'
     );
     showNotification('Đang tải file Excel báo cáo công nợ...', 'success');

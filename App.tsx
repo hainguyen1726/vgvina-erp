@@ -11,6 +11,7 @@ import { NotificationProvider } from './contexts/NotificationContext';
 import Notification from './components/ui/Notification';
 import ErrorBoundary from './components/ui/ErrorBoundary';
 import { isHkdSite } from './src/utils/tenant';
+import { isAdminUser, hasAnyCreateVoucherPermission } from './src/utils/rbac';
 
 const IncomeExpense = React.lazy(() => import('./pages/IncomeExpense'));
 const Warehouse = React.lazy(() => import('./pages/Warehouse'));
@@ -72,15 +73,34 @@ const RequireAdmin = ({ children }: { children: React.ReactElement }) => {
     return <Navigate to="/login" replace />;
   }
 
-  // Check if user is admin using multiple criteria
-  const isAdmin =
-    currentUser.is_admin === true ||
-    currentUser.role?.toLowerCase() === 'admin' ||
-    currentUser.role === 'Admin' ||
-    currentUser.role === 'Quản trị viên';
+  const isAdmin = isAdminUser(currentUser);
 
   if (!isAdmin) {
     console.warn('[RequireAdmin] Access denied - redirecting to dashboard');
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  return children;
+};
+
+const RequireAnyCreatePermission = ({ children }: { children: React.ReactElement }) => {
+  const { currentUser, loading } = useBranch();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
+          <p className="text-gray-600">Đang kiểm tra quyền truy cập...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) return <Navigate to="/login" replace />;
+
+  if (!hasAnyCreateVoucherPermission(currentUser)) {
+    console.warn('[RequireAnyCreatePermission] Access denied - redirecting to dashboard');
     return <Navigate to="/dashboard" replace />;
   }
 
@@ -119,9 +139,9 @@ const ProtectedRoutes = ({ children }: { children: React.ReactElement }) => {
 
   useEffect(() => {
     if (isHkdSite()) {
-      const localUser = localStorage.getItem('hkd_user');
-      if (localUser) {
-        setSession({ user: JSON.parse(localUser) });
+      const token = localStorage.getItem('hkd_session_token');
+      if (token) {
+        setSession({ token });
       } else {
         setSession(null);
       }
@@ -248,24 +268,24 @@ const App: React.FC = () => {
                             <Route path="/" element={<Navigate to="/dashboard" replace />} />
                             <Route path="/dashboard" element={<Dashboard />} />
                             <Route path="/thu-chi" element={<RequirePermission module="financial_transactions"><IncomeExpense /></RequirePermission>} />
-                            <Route path="/tao-phieu" element={<CreateVoucherLanding />} />
+                            <Route path="/tao-phieu" element={<RequireAnyCreatePermission><CreateVoucherLanding /></RequireAnyCreatePermission>} />
                             <Route path="/cong-no" element={<RequirePermission module="debt"><Debt /></RequirePermission>} />
                             <Route path="/canh-bao-no" element={<RequirePermission module="debt"><DebtWarning /></RequirePermission>} />
                             <Route path="/doi-tac" element={<RequirePermission module="partners"><Partners /></RequirePermission>} />
 
                             <Route path="/bao-cao" element={<RequirePermission module="reports"><ReportsLanding /></RequirePermission>} />
-                            <Route path="/bao-cao/xuat-nhap" element={<SalesOrders />} />
+                            <Route path="/bao-cao/xuat-nhap" element={<RequirePermission module="reports"><SalesOrders /></RequirePermission>} />
                             <Route path="/bao-cao/ton-kho" element={<RequirePermission module="inventory"><Warehouse /></RequirePermission>} />
-                            <Route path="/bao-cao/ban-hang-hang-hoa" element={<ReportProductSales />} />
-                            <Route path="/bao-cao/xuat-nhap-ton" element={<ReportInventorySummary />} />
-                            <Route path="/bao-cao/chuyen-kho" element={<ReportInternalTransfer />} />
-                            <Route path="/bao-cao/thu-chi-hang-muc" element={<ReportIncomeExpenseCategory />} />
-                            <Route path="/bao-cao/thu-chi-doi-tuong" element={<ReportIncomeExpensePartner />} />
-                            <Route path="/bao-cao/trung-lap" element={<ReportDuplicates />} />
-                            <Route path="/bao-cao/tra-hang" element={<Returns />} />
-                            <Route path="/bao-cao/so-chi-tiet-cong-no" element={<PartnerStatement />} />
-                            <Route path="/bao-cao/huy-hang" element={<ReportScrapping />} />
-                            <Route path="/bao-cao-cong-no" element={<DebtAgingReport />} />
+                            <Route path="/bao-cao/ban-hang-hang-hoa" element={<RequirePermission module="reports"><ReportProductSales /></RequirePermission>} />
+                            <Route path="/bao-cao/xuat-nhap-ton" element={<RequirePermission module="inventory"><ReportInventorySummary /></RequirePermission>} />
+                            <Route path="/bao-cao/chuyen-kho" element={<RequirePermission module="inventory"><ReportInternalTransfer /></RequirePermission>} />
+                            <Route path="/bao-cao/thu-chi-hang-muc" element={<RequirePermission module="financial_transactions"><ReportIncomeExpenseCategory /></RequirePermission>} />
+                            <Route path="/bao-cao/thu-chi-doi-tuong" element={<RequirePermission module="financial_transactions"><ReportIncomeExpensePartner /></RequirePermission>} />
+                            <Route path="/bao-cao/trung-lap" element={<RequirePermission module="financial_transactions"><ReportDuplicates /></RequirePermission>} />
+                            <Route path="/bao-cao/tra-hang" element={<RequirePermission module="reports"><Returns /></RequirePermission>} />
+                            <Route path="/bao-cao/so-chi-tiet-cong-no" element={<RequirePermission module="debt"><PartnerStatement /></RequirePermission>} />
+                            <Route path="/bao-cao/huy-hang" element={<RequirePermission module="inventory"><ReportScrapping /></RequirePermission>} />
+                            <Route path="/bao-cao-cong-no" element={<RequirePermission module="debt"><DebtAgingReport /></RequirePermission>} />
 
                             <Route path="/profile" element={<UserProfile />} />
                             <Route path="/more" element={<More />} />

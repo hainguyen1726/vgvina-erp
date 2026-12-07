@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { formatDate } from '../src/utils/dateUtils';
+import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD, toVnStartOfDay, toVnEndOfDay } from '../src/utils/dateUtils';
+import { isManagerUser } from '../src/utils/rbac';
 import { useLocation, Link, useNavigate } from 'react-router-dom';
 import FilterBar from '../components/ui/FilterBar';
 import SummaryCard from '../components/ui/SummaryCard';
@@ -42,8 +43,7 @@ const getStatusBadge = (status: DebtStatus) => {
 const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: DebtType | null, onClose: () => void, onEditClick: (item: DebtType) => void, onDeleteClick: (item: DebtType) => void }) => {
   const { currentUser } = useBranch();
   const [showHistory, setShowHistory] = useState(false);
-  const isAdmin = currentUser?.is_admin === true ||
-    ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
+  const isAdmin = isManagerUser(currentUser);
 
   React.useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -616,14 +616,17 @@ const Debt: React.FC = () => {
 
   const fetchStats = async () => {
     try {
+      const isManager = isManagerUser(currentUser);
       const facilityFilter = selectedFacilityId === null
-        ? (currentUser?.is_admin ? undefined : '00000000-0000-0000-0000-000000000000')
+        ? (isManager ? undefined : '00000000-0000-0000-0000-000000000000')
         : selectedFacilityId;
+
+      const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
 
       const stats = await transactionService.getTransactionStats({
         facilityId: facilityFilter || undefined,
-        fromDate: timeFilter.filter !== 'All' ? timeFilter.dates?.from?.toISOString() : undefined,
-        toDate: timeFilter.filter !== 'All' ? timeFilter.dates?.to?.toISOString() : undefined,
+        fromDate: range.fromStr ? toVnStartOfDay(range.fromStr) : undefined,
+        toDate: range.toStr ? toVnEndOfDay(range.toStr) : undefined,
       });
       setTransactionStats(stats);
     } catch (error) {
@@ -634,9 +637,8 @@ const Debt: React.FC = () => {
   const fetchDebts = async () => {
     try {
       setLoading(true);
-      // If user is not admin and selectedFacilityId is null, they should see nothing (isolation)
-      const isAdmin = currentUser?.is_admin === true ||
-        ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
+      // If user is not manager/admin and selectedFacilityId is null, isolate to empty UUID
+      const isAdmin = isManagerUser(currentUser);
 
       const facilityFilter = selectedFacilityId === null
         ? (isAdmin ? undefined : '00000000-0000-0000-0000-000000000000')
@@ -691,7 +693,7 @@ const Debt: React.FC = () => {
 
           return {
             amount: row['Số tiền'] || 0,
-            due_date: row['Hạn thanh toán (YYYY-MM-DD)'] || new Date().toISOString().split('T')[0],
+            due_date: row['Hạn thanh toán (YYYY-MM-DD)'] || getTodayYYYYMMDD(),
             type: row['Loại (RECEIVABLE/PAYABLE)'] as 'RECEIVABLE' | 'PAYABLE',
             status: (row['Trạng thái (UNPAID/PAID)'] as DebtStatus) || DebtStatus.UNPAID,
             partner_name: partner ? partner.id : undefined // Service expects param mapped to partner_id
@@ -731,39 +733,9 @@ const Debt: React.FC = () => {
       debt.partner_name?.toLowerCase().includes(searchTerm.toLowerCase())
     );
 
-    const now = new Date();
-    let fromDate: Date | null = null;
-    let toDate: Date | null = new Date();
-    toDate.setHours(23, 59, 59, 999);
-    switch (timeFilter.filter) {
-      case 'Hôm nay': fromDate = new Date(); fromDate.setHours(0, 0, 0, 0); break;
-      case 'Hôm qua':
-        fromDate = new Date();
-        fromDate.setDate(fromDate.getDate() - 1);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = new Date();
-        toDate.setDate(toDate.getDate() - 1);
-        toDate.setHours(23, 59, 59, 999);
-        break;
-      case 'Tuần này': fromDate = new Date(); const dayOfWeek = fromDate.getDay(); const diff = fromDate.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1); fromDate = new Date(fromDate.setDate(diff)); fromDate.setHours(0, 0, 0, 0); break;
-      case 'Tháng này': fromDate = new Date(now.getFullYear(), now.getMonth(), 1); break;
-      case 'Quý này': const quarter = Math.floor(now.getMonth() / 3); fromDate = new Date(now.getFullYear(), quarter * 3, 1); break;
-      case 'Năm nay': fromDate = new Date(now.getFullYear(), 0, 1); break;
-      case 'Tùy chọn':
-        fromDate = timeFilter.dates?.from ? new Date(timeFilter.dates.from) : null;
-        toDate = timeFilter.dates?.to ? new Date(timeFilter.dates.to) : null;
-        if (fromDate) fromDate.setHours(0, 0, 0, 0);
-        if (toDate) toDate.setHours(23, 59, 59, 999);
-        break;
-      default: fromDate = null; toDate = null; break; // All time
-    }
-    if (fromDate || toDate) {
-      filteredDebts = filteredDebts.filter(d => {
-        const dueDate = new Date(d.due_date);
-        if (fromDate && dueDate < fromDate) return false;
-        if (toDate && dueDate > toDate) return false;
-        return true;
-      });
+    const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
+    if (range.fromDate || range.toDate) {
+      filteredDebts = filteredDebts.filter(d => isDateInFilterRange(d.due_date, range));
     }
 
     const typeFilters = activeFilters.filter(f => f === 'RECEIVABLE' || f === 'PAYABLE');
@@ -776,8 +748,8 @@ const Debt: React.FC = () => {
     if (activeFilters.includes('PAID_FILTER')) {
       filteredDebts = filteredDebts.filter(debt => debt.status === DebtStatus.PAID || debt.status === DebtStatus.PARTIALLY_PAID);
     }
-    if (activeFilters.includes('EMPLOYEE')) {
-      filteredDebts = filteredDebts.filter(debt => debt.assigned_user_ids.includes(currentUser.id));
+    if (activeFilters.includes('EMPLOYEE') && currentUser) {
+      filteredDebts = filteredDebts.filter(debt => (debt.assigned_user_ids || []).includes(String(currentUser.id)));
     }
 
     if (sortConfig) {
@@ -957,39 +929,9 @@ const Debt: React.FC = () => {
   const fetchPartnerStatementData = async (partnerId: string, filter: string, customFrom?: string, customTo?: string) => {
     setLoadingStatement(true);
     try {
-      let fromStr: string | undefined = undefined;
-      let toStr: string | undefined = undefined;
-      const now = new Date();
-
-      if (filter === 'Hôm nay') {
-        fromStr = now.toISOString().split('T')[0];
-        toStr = fromStr;
-      } else if (filter === 'Hôm qua') {
-        const yesterday = new Date();
-        yesterday.setDate(yesterday.getDate() - 1);
-        fromStr = yesterday.toISOString().split('T')[0];
-        toStr = fromStr;
-      } else if (filter === 'Tuần này') {
-        const dayOfWeek = now.getDay();
-        const diff = now.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1);
-        const startOfWeek = new Date(now.setDate(diff));
-        fromStr = startOfWeek.toISOString().split('T')[0];
-        toStr = new Date().toISOString().split('T')[0];
-      } else if (filter === 'Tháng này') {
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-        fromStr = startOfMonth.toISOString().split('T')[0];
-        toStr = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0];
-      } else if (filter === 'Tháng trước') {
-        const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        fromStr = startOfLastMonth.toISOString().split('T')[0];
-        toStr = new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0];
-      } else if (filter === 'Năm nay') {
-        fromStr = `${now.getFullYear()}-01-01`;
-        toStr = `${now.getFullYear()}-12-31`;
-      } else if (filter === 'Tùy chọn') {
-        fromStr = customFrom;
-        toStr = customTo;
-      }
+      const range = getTimeFilterDateRange(filter, filter === 'Tùy chọn' ? { from: customFrom, to: customTo } : undefined);
+      const fromStr = range.fromStr;
+      const toStr = range.toStr;
 
       const data = await partnerService.getPartnerStatement(
         partnerId,
@@ -1270,7 +1212,7 @@ const Debt: React.FC = () => {
               <input
                 required
                 type="date"
-                value={formData.due_date ? new Date(formData.due_date).toISOString().split('T')[0] : ''}
+                value={formatDateToYYYYMMDD(formData.due_date)}
                 onChange={e => setFormData({ ...formData, due_date: e.target.value })}
                 className="w-full px-3 py-2 border rounded-md focus:ring-[#0066cc] focus:border-[#0066cc]"
               />

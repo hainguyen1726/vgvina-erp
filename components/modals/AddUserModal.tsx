@@ -131,6 +131,15 @@ const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose, onSave }) 
             return;
         }
 
+        if (!formData.roleId) {
+            setError('Vui lòng chọn vai trò cho thành viên.');
+            return;
+        }
+        if ((formData.password || '').length < 6) {
+            setError('Mật khẩu phải có ít nhất 6 ký tự.');
+            return;
+        }
+
         setLoading(true);
         setError('');
         try {
@@ -173,7 +182,7 @@ const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose, onSave }) 
 
                     <div>
                         <label className="block text-sm font-medium text-gray-700">Mật khẩu <span className="text-red-500">*</span></label>
-                        <input type="password" name="password" required value={formData.password} onChange={handleChange} className="mt-1 w-full p-2 border rounded" placeholder="******" />
+                        <input type="password" name="password" required minLength={6} value={formData.password} onChange={handleChange} className="mt-1 w-full p-2 border rounded" placeholder="Tối thiểu 6 ký tự" />
                     </div>
 
                     <div>
@@ -193,8 +202,8 @@ const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose, onSave }) 
                     </div>
 
                     <div>
-                        <label className="block text-sm font-medium text-gray-700">Vai trò</label>
-                        <select name="roleId" value={formData.roleId} onChange={handleChange} className="mt-1 w-full p-2 border rounded">
+                        <label className="block text-sm font-medium text-gray-700">Vai trò <span className="text-red-500">*</span></label>
+                        <select name="roleId" required value={formData.roleId} onChange={handleChange} className="mt-1 w-full p-2 border rounded">
                             <option value="">-- Chọn vai trò --</option>
                             {roles.map(r => (
                                 <option key={r.id} value={r.id}>{r.display_name || r.name}</option>

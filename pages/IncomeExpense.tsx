@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { formatDate } from '../src/utils/dateUtils';
+import { formatDate, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
+import { isManagerUser } from '../src/utils/rbac';
 import { useLocation, Link, useNavigate } from 'react-router-dom';
 import FilterBar from '../components/ui/FilterBar';
 import SummaryCard from '../components/ui/SummaryCard';
@@ -27,8 +28,7 @@ import { isHkdSite } from '../src/utils/tenant';
 export const IncomeExpenseDetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void }) => {
   const { can, currentUser } = useBranch();
   const [showHistory, setShowHistory] = useState(false);
-  const isAdmin = currentUser?.is_admin === true ||
-    ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
+  const isAdmin = isManagerUser(currentUser);
 
   React.useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -262,65 +262,12 @@ const IncomeExpense: React.FC = () => {
   const fetchTransactions = async () => {
     try {
       setLoading(true);
-      // If user is not admin, filter by their own ID. 
-      // If no currentUser yet (loading), don't fetch or fetch empty.
-      const isAdmin = currentUser?.is_admin === true ||
-        ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
+      // If user is not manager/admin, filter by their own ID.
+      const isAdmin = isManagerUser(currentUser);
       const employeeIdFilter = !isAdmin ? currentUser?.id : undefined;
 
-      // Calculate start and end dates based on timeFilter to query database efficiently
-      const now = new Date();
-      let fromDate: string | undefined;
-      let toDate: string | undefined;
-
-      switch (timeFilter.filter) {
-        case 'Hôm nay':
-          fromDate = toDate = now.toISOString().split('T')[0];
-          break;
-        case 'Hôm qua':
-          const yesterday = new Date();
-          yesterday.setDate(yesterday.getDate() - 1);
-          fromDate = toDate = yesterday.toISOString().split('T')[0];
-          break;
-        case 'Tuần này':
-          const day = now.getDay();
-          const diff = now.getDate() - (day === 0 ? 6 : day - 1);
-          fromDate = new Date(now.setDate(diff)).toISOString().split('T')[0];
-          toDate = new Date().toISOString().split('T')[0];
-          break;
-        case 'Tháng này':
-          fromDate = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
-          toDate = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0];
-          break;
-        case 'Tháng trước':
-          fromDate = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0];
-          toDate = new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0];
-          break;
-        case 'Quý này':
-          const quarter = Math.floor(now.getMonth() / 3);
-          fromDate = new Date(now.getFullYear(), quarter * 3, 1).toISOString().split('T')[0];
-          toDate = new Date(now.getFullYear(), (quarter + 1) * 3, 0).toISOString().split('T')[0];
-          break;
-        case 'Quý trước':
-          const lastQuarter = Math.floor(now.getMonth() / 3) - 1;
-          fromDate = new Date(now.getFullYear(), lastQuarter * 3, 1).toISOString().split('T')[0];
-          toDate = new Date(now.getFullYear(), (lastQuarter + 1) * 3, 0).toISOString().split('T')[0];
-          break;
-        case 'Năm nay':
-          fromDate = new Date(now.getFullYear(), 0, 1).toISOString().split('T')[0];
-          toDate = new Date(now.getFullYear(), 11, 31).toISOString().split('T')[0];
-          break;
-        case 'Năm trước':
-          fromDate = new Date(now.getFullYear() - 1, 0, 1).toISOString().split('T')[0];
-          toDate = new Date(now.getFullYear() - 1, 11, 31).toISOString().split('T')[0];
-          break;
-        case 'Tùy chọn':
-          if (timeFilter.dates) {
-            fromDate = timeFilter.dates.from.toISOString().split('T')[0];
-            toDate = timeFilter.dates.to.toISOString().split('T')[0];
-          }
-          break;
-      }
+      // Calculate local VN YYYY-MM-DD bounds cleanly
+      const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
 
       const data = await transactionService.getTransactions(
         typeFilter || 'All',
@@ -328,8 +275,8 @@ const IncomeExpense: React.FC = () => {
         selectedFacilityId || undefined,
         employeeIdFilter,
         undefined,
-        fromDate,
-        toDate
+        range.fromStr,
+        range.toStr
       );
       const filteredData = isHkdSite() ? data : data.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
       setTransactions(filteredData);
@@ -377,53 +324,21 @@ const IncomeExpense: React.FC = () => {
 
     // In types.ts, FinancialTransaction interface might need 'account_name'.
     // Or we extend it here.
-    let txns = transactions; // Assuming transactions already have account_name mapped from service
+    let txns = [...transactions];
 
-    // Time filtering
-    const now = new Date();
-    let fromDate: Date | null = null;
-    let toDate: Date | null = new Date();
-    toDate.setHours(23, 59, 59, 999);
-
-    switch (timeFilter.filter) {
-      case 'Hôm nay': fromDate = new Date(); fromDate.setHours(0, 0, 0, 0); break;
-      case 'Hôm qua':
-        fromDate = new Date();
-        fromDate.setDate(fromDate.getDate() - 1);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = new Date();
-        toDate.setDate(toDate.getDate() - 1);
-        toDate.setHours(23, 59, 59, 999);
-        break;
-      case 'Tuần này': fromDate = new Date(); const dayOfWeek = fromDate.getDay(); const diff = fromDate.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1); fromDate = new Date(fromDate.setDate(diff)); fromDate.setHours(0, 0, 0, 0); break;
-      case 'Tháng này': fromDate = new Date(now.getFullYear(), now.getMonth(), 1); break;
-      case 'Quý này': const quarter = Math.floor(now.getMonth() / 3); fromDate = new Date(now.getFullYear(), quarter * 3, 1); break;
-      case 'Năm nay': fromDate = new Date(now.getFullYear(), 0, 1); break;
-      case 'Tùy chọn':
-        fromDate = timeFilter.dates?.from ? new Date(timeFilter.dates.from) : null;
-        toDate = timeFilter.dates?.to ? new Date(timeFilter.dates.to) : null;
-        if (fromDate) fromDate.setHours(0, 0, 0, 0);
-        if (toDate) toDate.setHours(23, 59, 59, 999);
-        break;
-      default: fromDate = null; toDate = null; break; // All time
-    }
-
-    if (fromDate || toDate) {
-      txns = txns.filter(t => {
-        const transactionDate = new Date(t.transaction_date);
-        if (fromDate && transactionDate < fromDate) return false;
-        if (toDate && transactionDate > toDate) return false;
-        return true;
-      });
+    // Time filtering (full 11 presets in local VN calendar)
+    const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
+    if (range.fromDate || range.toDate) {
+      txns = txns.filter(t => isDateInFilterRange(t.transaction_date, range));
     }
 
     // Search filtering
+    const term = searchTerm.toLowerCase();
     txns = txns.filter(t =>
-      t.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (t as any).account_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (t.partner_name && t.partner_name.toLowerCase().includes(searchTerm.toLowerCase()))
+      (t.code || '').toLowerCase().includes(term) ||
+      (t.description || '').toLowerCase().includes(term) ||
+      (t as any).account_name?.toLowerCase().includes(term) ||
+      (t.partner_name && t.partner_name.toLowerCase().includes(term))
     );
 
     // Type filtering

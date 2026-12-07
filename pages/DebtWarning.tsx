@@ -14,6 +14,7 @@ import * as XLSX from 'xlsx-js-style';
 import PrintVoucherTemplate from '../components/print/PrintVoucherTemplate';
 import { fetchAllRows } from '../src/utils/supabasePagination';
 import { getReturnNetTotal } from '../src/utils/debtNoticeCalculator';
+import { formatDateToYYYYMMDD, getTodayYYYYMMDD } from '../src/utils/dateUtils';
 
 const formatCurrency = (val: number) => {
   return Math.round(val || 0).toLocaleString('vi-VN') + ' ₫';
@@ -339,7 +340,7 @@ export const DebtWarning: React.FC = () => {
             orderId: order.id,
             code: order.code,
             orderDate: order.order_date,
-            dueDate: dueDate.toISOString().split('T')[0],
+            dueDate: formatDateToYYYYMMDD(dueDate),
             totalAmount: item.totalAmount,
             amountPaid: item.totalAmount - item.remaining,
             remainingAmount: item.remaining,
@@ -532,7 +533,7 @@ export const DebtWarning: React.FC = () => {
       const worksheet = XLSX.utils.json_to_sheet(exportData);
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, 'CanhBaoNo');
-      XLSX.writeFile(workbook, `Bao_Cao_Canh_Bao_No_${new Date().toISOString().split('T')[0]}.xlsx`);
+      XLSX.writeFile(workbook, `Bao_Cao_Canh_Bao_No_${getTodayYYYYMMDD()}.xlsx`);
       showNotification('Xuất file Excel thành công', 'success');
     } catch (err: any) {
       console.error('Export Excel failed:', err);

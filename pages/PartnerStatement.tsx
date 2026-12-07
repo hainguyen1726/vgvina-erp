@@ -4,7 +4,7 @@ import FilterBar from '../components/ui/FilterBar';
 import { TableActions } from '../components/ui/TableActions';
 import Pagination from '../components/ui/Pagination';
 import { partnerService } from '../src/services/partnerService';
-import { formatDate } from '../src/utils/dateUtils';
+import { formatDate, getTodayYYYYMMDD, getTimeFilterDateRange } from '../src/utils/dateUtils';
 import { excelUtils } from '../src/utils/excelUtils';
 import { ExportIcon, DoiTacIcon, DonHangIcon, ThuChiIcon, CongNoIcon } from '../components/icons/Icons';
 import { useBranch } from '../contexts/BranchContext';
@@ -23,35 +23,6 @@ import VoucherModal from '../components/modals/VoucherModal';
 import GlobalConfirmationModal from '../components/modals/ConfirmationModal';
 
 type OrderType = SalesOrder | PurchaseOrder;
-
-const ConfirmationModal: React.FC<{
-    isOpen: boolean;
-    onClose: () => void;
-    onConfirm: () => void;
-    title: string;
-    message: string;
-}> = ({ isOpen, onClose, onConfirm, title, message }) => {
-    React.useEffect(() => {
-        const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-        if (isOpen) window.addEventListener('keydown', handleEsc);
-        return () => window.removeEventListener('keydown', handleEsc);
-    }, [isOpen, onClose]);
-    if (!isOpen) return null;
-    return (
-        <div className="fixed inset-0 bg-black bg-opacity-60 z-[60] flex justify-center items-center p-4" onClick={onClose}>
-            <div className="bg-white rounded-lg shadow-xl w-full max-w-md" onClick={e => e.stopPropagation()}>
-                <div className="p-6">
-                    <h3 className="text-lg font-bold text-gray-900">{title}</h3>
-                    <p className="mt-2 text-sm text-gray-600">{message}</p>
-                </div>
-                <div className="border-t p-4 flex justify-end bg-gray-50 rounded-b-lg space-x-3">
-                    <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50">Hủy</button>
-                    <button onClick={onConfirm} className="px-4 py-2 text-sm font-medium bg-red-600 text-white rounded-md hover:bg-red-700">Xác nhận Xóa</button>
-                </div>
-            </div>
-        </div>
-    );
-};
 
 
 const PartnerStatement: React.FC = () => {
@@ -139,8 +110,8 @@ const PartnerStatement: React.FC = () => {
                     })
                     .catch(console.error);
 
-                // Set default date and description
-                setPaymentDate(new Date().toISOString().split('T')[0]);
+                // Set default date and description (VN timezone-safe)
+                setPaymentDate(getTodayYYYYMMDD());
                 setPaymentDescription(
                     partner.type === 'CUSTOMER'
                         ? `Thu nợ từ khách hàng ${partner.name}`
@@ -189,8 +160,7 @@ const PartnerStatement: React.FC = () => {
             }
         };
 
-        const now = new Date();
-        const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const todayStr = getTodayYYYYMMDD();
         if (paymentDate > todayStr) {
             setFutureDateWarning({
                 isOpen: true,
@@ -241,53 +211,8 @@ const PartnerStatement: React.FC = () => {
 
     const handleTimeFilterChange = (filter: string, dates?: { from: Date; to: Date }) => {
         setTimeFilterLabel(filter);
-        if (filter === 'All time') {
-            setDateRange({});
-            return;
-        }
-
-        if (filter === 'Tùy chọn' && dates) {
-            setDateRange({
-                from: dates.from.toISOString().split('T')[0],
-                to: dates.to.toISOString().split('T')[0]
-            });
-            return;
-        }
-
-        const now = new Date();
-        let from: string | undefined;
-        let to: string | undefined;
-
-        switch (filter) {
-            case 'Hôm nay':
-                from = to = now.toISOString().split('T')[0];
-                break;
-            case 'Hôm qua':
-                const yesterday = new Date();
-                yesterday.setDate(yesterday.getDate() - 1);
-                from = to = yesterday.toISOString().split('T')[0];
-                break;
-            case 'Tuần này':
-                const day = now.getDay();
-                const diff = now.getDate() - (day === 0 ? 6 : day - 1);
-                from = new Date(now.setDate(diff)).toISOString().split('T')[0];
-                to = new Date().toISOString().split('T')[0];
-                break;
-            case 'Tháng này':
-                from = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
-                to = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0];
-                break;
-            case 'Quý này':
-                const quarter = Math.floor(now.getMonth() / 3);
-                from = new Date(now.getFullYear(), quarter * 3, 1).toISOString().split('T')[0];
-                to = new Date(now.getFullYear(), (quarter + 1) * 3, 0).toISOString().split('T')[0];
-                break;
-            case 'Năm nay':
-                from = new Date(now.getFullYear(), 0, 1).toISOString().split('T')[0];
-                to = new Date(now.getFullYear(), 11, 31).toISOString().split('T')[0];
-                break;
-        }
-        setDateRange({ from, to });
+        const range = getTimeFilterDateRange(filter, dates);
+        setDateRange(range.fromStr || range.toStr ? { from: range.fromStr, to: range.toStr } : {});
     };
 
     const { activitiesWithBalance, summary } = useMemo(() => {
@@ -317,9 +242,10 @@ const PartnerStatement: React.FC = () => {
     }, [activitiesWithBalance]);
 
     const filteredActivities = useMemo(() => {
+        const term = searchTerm.toLowerCase();
         return displayActivities.filter(a =>
-            a.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            a.code.toLowerCase().includes(searchTerm.toLowerCase())
+            (a.description || '').toLowerCase().includes(term) ||
+            (a.code || '').toLowerCase().includes(term)
         );
     }, [displayActivities, searchTerm]);
 
@@ -338,6 +264,14 @@ const PartnerStatement: React.FC = () => {
             } else if (item.type === 'PAYMENT_RECEIVED' || item.type === 'PAYMENT_MADE') {
                 const data = await transactionService.getTransactionById(item.id);
                 setTxnModalItem(data);
+            } else if (item.type === 'RETURN_VOUCHER') {
+                const returns = await orderService.getReturnVouchers();
+                const found = returns.find((v: any) => v.id === item.id);
+                if (found) {
+                    handleOpenVoucherModal('return-voucher', found);
+                } else {
+                    showNotification('Không tìm thấy chi tiết phiếu trả hàng.', 'warning');
+                }
             }
         } catch (e: any) {
             console.error("Lỗi khi tải chi tiết", e);
@@ -553,12 +487,13 @@ const PartnerStatement: React.FC = () => {
                 onDeleteClick={handleDeleteTransaction}
             />
 
-            <ConfirmationModal
+            <GlobalConfirmationModal
                 isOpen={!!itemToDelete}
                 onClose={() => setItemToDelete(null)}
                 onConfirm={handleConfirmDelete}
                 title="Xác nhận Xóa"
                 message={`Bạn có chắc chắn muốn xóa chứng từ này không? Hành động này không thể hoàn tác.`}
+                confirmText="Xác nhận Xóa"
             />
 
             {/* Payment Modal */}

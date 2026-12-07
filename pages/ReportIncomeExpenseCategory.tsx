@@ -1,5 +1,7 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
-import { formatDate } from '../src/utils/dateUtils';
+import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
+import { isManagerUser } from '../src/utils/rbac';
+import { isHkdSite } from '../src/utils/tenant';
 import FilterBar from '../components/ui/FilterBar';
 import { FinancialTransaction, TransactionType } from '../types';
 import { ExportIcon, ChevronLeftIcon, CalendarIcon, ChevronDownIcon, EditIcon, DeleteIcon, ArrowUpIcon, ArrowsUpDownIcon, ChevronRightIcon } from '../components/icons/Icons';
@@ -81,7 +83,7 @@ const processDataForCategoryReport = (transactions: FinancialTransaction[]): Cat
 };
 
 // Modal Component for Transaction Details
-const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void }) => {
+const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, canEdit, canDelete }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void, canEdit: boolean, canDelete: boolean }) => {
   if (!item) return null;
 
   return (
@@ -105,12 +107,16 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: Fina
         </div>
         <div className="border-t p-4 flex justify-between items-center bg-gray-50 rounded-b-lg">
           <div className="flex items-center gap-2">
-            <button onClick={() => onEditClick(item)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50">
-              <EditIcon className="w-4 h-4" /> Sửa
-            </button>
-            <button onClick={() => onDeleteClick(item)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-red-50 text-red-700 border border-red-200 rounded-md hover:bg-red-100">
-              <DeleteIcon className="w-4 h-4" /> Xóa
-            </button>
+            {canEdit && (
+              <button onClick={() => onEditClick(item)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50">
+                <EditIcon className="w-4 h-4" /> Sửa
+              </button>
+            )}
+            {canDelete && (
+              <button onClick={() => onDeleteClick(item)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-red-50 text-red-700 border border-red-200 rounded-md hover:bg-red-100">
+                <DeleteIcon className="w-4 h-4" /> Xóa
+              </button>
+            )}
           </div>
           <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-gray-200 text-gray-800 rounded-md hover:bg-gray-300">Đóng</button>
         </div>
@@ -138,7 +144,7 @@ const ReportIncomeExpenseCategory: React.FC = () => {
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'ascending' | 'descending' } | null>(null);
   const [visibleDetailColumns, setVisibleDetailColumns] = useState<string[]>(['transaction_date', 'description', 'partner_name', 'facility_name', 'account_name', 'amount']);
 
-  const { currentUser, selectedBranch, selectedFacilityId } = useBranch();
+  const { currentUser, selectedBranch, selectedFacilityId, can } = useBranch();
 
   const [selectedTimeFilter, setSelectedTimeFilter] = useState('All time');
   const [customDates, setCustomDates] = useState<{ from: string; to: string }>({ from: '', to: '' });
@@ -163,8 +169,8 @@ const ReportIncomeExpenseCategory: React.FC = () => {
     setSelectedTimeFilter(filter);
     if (dates) {
       setCustomDates({
-        from: dates.from.toISOString().split('T')[0],
-        to: dates.to.toISOString().split('T')[0]
+        from: formatDateToYYYYMMDD(dates.from),
+        to: formatDateToYYYYMMDD(dates.to)
       });
     }
     setCurrentPage(1);
@@ -193,16 +199,21 @@ const ReportIncomeExpenseCategory: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [currentUser?.id]);
 
   const fetchData = async () => {
     try {
       setLoading(true);
+      const employeeIdFilter = !isManagerUser(currentUser) ? currentUser?.id : undefined;
       const [transactionsData, accountsData] = await Promise.all([
-        transactionService.getTransactions(),
+        transactionService.getTransactions('All', undefined, undefined, employeeIdFilter),
         accountService.getAccounts()
       ]);
-      setTransactions(transactionsData);
+      // Exclude virtual debt accounts so credit sales aren't double-counted in cashflow report
+      const cashOnlyTxns = isHkdSite()
+        ? transactionsData.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC')
+        : transactionsData.filter(t => t.account_name !== 'TK KN' && t.account_name !== 'TK Nợ NCC');
+      setTransactions(cashOnlyTxns);
       setAdminAccounts(accountsData);
     } catch (error) {
       console.error("Failed to fetch data", error);
@@ -234,82 +245,16 @@ const ReportIncomeExpenseCategory: React.FC = () => {
       result = result.filter(t => t.facility_id === selectedFacilityId || t.facility_name === selectedBranch);
     }
 
-    // Filter by date range
-    const now = new Date();
-    let fromDate: Date | null = null;
-    let toDate: Date | null = new Date();
-    toDate.setHours(23, 59, 59, 999);
-
-    switch (selectedTimeFilter) {
-      case 'Hôm nay':
-        fromDate = new Date();
-        fromDate.setHours(0, 0, 0, 0);
-        break;
-      case 'Hôm qua':
-        fromDate = new Date();
-        fromDate.setDate(fromDate.getDate() - 1);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = new Date();
-        toDate.setDate(toDate.getDate() - 1);
-        toDate.setHours(23, 59, 59, 999);
-        break;
-      case 'Tuần này':
-        fromDate = new Date();
-        const dayOfWeek = fromDate.getDay();
-        const diff = fromDate.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1);
-        fromDate = new Date(fromDate.setDate(diff));
-        fromDate.setHours(0, 0, 0, 0);
-        break;
-      case 'Tháng này':
-        fromDate = new Date(now.getFullYear(), now.getMonth(), 1);
-        break;
-      case 'Tháng trước':
-        fromDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        toDate = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
-        break;
-      case 'Quý này':
-        const quarter = Math.floor(now.getMonth() / 3);
-        fromDate = new Date(now.getFullYear(), quarter * 3, 1);
-        break;
-      case 'Quý trước':
-        const prevQuarter = Math.floor(now.getMonth() / 3) - 1;
-        const qYear = prevQuarter < 0 ? now.getFullYear() - 1 : now.getFullYear();
-        const qMonth = prevQuarter < 0 ? 9 : prevQuarter * 3;
-        fromDate = new Date(qYear, qMonth, 1);
-        toDate = new Date(qYear, qMonth + 3, 0, 23, 59, 59, 999);
-        break;
-      case 'Năm nay':
-        fromDate = new Date(now.getFullYear(), 0, 1);
-        break;
-      case 'Năm trước':
-        fromDate = new Date(now.getFullYear() - 1, 0, 1);
-        toDate = new Date(now.getFullYear() - 1, 11, 31, 23, 59, 59, 999);
-        break;
-      case 'Tùy chọn':
-        fromDate = customDates.from ? new Date(customDates.from) : null;
-        toDate = customDates.to ? new Date(customDates.to) : null;
-        if (fromDate) fromDate.setHours(0, 0, 0, 0);
-        if (toDate) toDate.setHours(23, 59, 59, 999);
-        break;
-      default:
-        fromDate = null;
-        toDate = null;
-        break;
-    }
-
-    if (fromDate || toDate) {
-      result = result.filter(t => {
-        const transactionDate = new Date(t.transaction_date);
-        if (fromDate && transactionDate < fromDate) return false;
-        if (toDate && transactionDate > toDate) return false;
-        return true;
-      });
+    // Filter by date range (VN local calendar)
+    const range = getTimeFilterDateRange(selectedTimeFilter, customDates);
+    if (range.fromDate || range.toDate) {
+      result = result.filter(t => isDateInFilterRange(t.transaction_date, range));
     }
 
     if (searchTerm) {
       const term = searchTerm.toLowerCase();
       result = result.filter(t =>
-        t.description.toLowerCase().includes(term) ||
+        (t.description || '').toLowerCase().includes(term) ||
         (t.category && t.category.toLowerCase().includes(term)) ||
         (t.partner_name && t.partner_name.toLowerCase().includes(term)) ||
         (t.code && t.code.toLowerCase().includes(term))
@@ -387,7 +332,6 @@ const ReportIncomeExpenseCategory: React.FC = () => {
     setSelectedCategory(category);
     setCurrentPage(1);
     setSearchTerm('');
-    setSelectedTimeFilter('All time');
     setIsCustomRangeVisible(false);
     setSortConfig(null);
   };
@@ -448,7 +392,7 @@ const ReportIncomeExpenseCategory: React.FC = () => {
   const handleSaveTransaction = async (updatedTransaction: FinancialTransaction) => {
     try {
       await transactionService.updateTransaction(updatedTransaction.id, updatedTransaction);
-      setTransactions(prev => prev.map(t => t.id === updatedTransaction.id ? updatedTransaction : t));
+      await fetchData();
       showNotification(`Đã cập nhật giao dịch ${updatedTransaction.code}`, 'success');
     } catch (error) {
       console.error("Failed to update transaction:", error);
@@ -470,7 +414,11 @@ const ReportIncomeExpenseCategory: React.FC = () => {
       case 'partner_name': return transaction.partner_name || '';
       case 'facility_name': return transaction.facility_name;
       case 'account_name': return transaction.account_name;
-      case 'amount': return <span className="font-medium text-red-600 text-right w-full block tabular-nums">{formatCurrency(transaction.amount)}</span>;
+      case 'amount': return (
+        <span className={`font-medium ${transaction.type === TransactionType.INCOME ? 'text-green-600' : 'text-red-600'} text-right w-full block tabular-nums`}>
+          {transaction.type === TransactionType.INCOME ? '+' : '-'} {formatCurrency(transaction.amount)}
+        </span>
+      );
       default: return '';
     }
   };
@@ -732,7 +680,14 @@ const ReportIncomeExpenseCategory: React.FC = () => {
           {selectedCategory ? renderDetailView() : renderListView()}
         </>
       )}
-      <DetailModal item={modalItem} onClose={() => setModalItem(null)} onEditClick={handleEditClick} onDeleteClick={handleDeleteClick} />
+      <DetailModal
+        item={modalItem}
+        onClose={() => setModalItem(null)}
+        onEditClick={handleEditClick}
+        onDeleteClick={handleDeleteClick}
+        canEdit={can('financial_transactions', 'edit')}
+        canDelete={can('financial_transactions', 'delete')}
+      />
       <ConfirmationModal
         isOpen={!!itemToDelete}
         onClose={() => setItemToDelete(null)}

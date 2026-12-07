@@ -40,13 +40,16 @@ const UserProfile: React.FC = () => {
             let username = null;
 
             if (isHkd) {
-                const localUserStr = localStorage.getItem('hkd_user');
-                if (localUserStr) {
-                    const localUser = JSON.parse(localUserStr);
-                    setAuthUser(localUser);
-                    email = localUser.email;
-                    phone = localUser.phone;
-                    username = localUser.username;
+                const token = localStorage.getItem('hkd_session_token');
+                if (token) {
+                    const { data: sessionUser, error: sessionErr } = await supabase
+                        .rpc('verify_hkd_session', { p_token: token });
+                    if (!sessionErr && sessionUser && !(sessionUser as any).error) {
+                        setAuthUser(sessionUser);
+                        email = (sessionUser as any).email;
+                        phone = (sessionUser as any).phone_number;
+                        username = (sessionUser as any).username;
+                    }
                 }
             } else {
                 const { data: { user } } = await supabase.auth.getUser();

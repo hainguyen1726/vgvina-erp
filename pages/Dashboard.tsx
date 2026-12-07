@@ -343,13 +343,14 @@ const Dashboard: React.FC = () => {
         const dailyData: { [key: string]: number } = {};
         for (let d = new Date(currentRange[0]); d <= currentRange[1]; d.setDate(d.getDate() + 1)) {
             if (d > new Date()) break;
-            const day = d.toISOString().split('T')[0];
+            const day = formatDateToYYYYMMDD(d);
             dailyData[day] = 0;
         }
 
         // Fix: Used type guards for safe property access here as well.
         dataSet.forEach(item => {
-            const itemDate = new Date('customer_name' in item ? item.order_date : item.transaction_date);
+            const rawItemDate = 'customer_name' in item ? item.order_date : item.transaction_date;
+            const itemDate = new Date(rawItemDate);
             if (itemDate >= currentRange[0] && itemDate <= currentRange[1]) {
                 if ('customer_name' in item) {
                     const status = item.status;
@@ -357,7 +358,7 @@ const Dashboard: React.FC = () => {
                         return;
                     }
                 }
-                const day = itemDate.toISOString().split('T')[0];
+                const day = formatDateToYYYYMMDD(itemDate);
                 if (dailyData.hasOwnProperty(day)) {
                     dailyData[day] += ('customer_name' in item ? item.total_amount : item.amount);
                 }

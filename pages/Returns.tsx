@@ -11,7 +11,8 @@ import PrintVoucherTemplate from '../components/print/PrintVoucherTemplate';
 import { orderService } from '../src/services/orderService';
 import { useBranch } from '../contexts/BranchContext';
 import { ReturnIcon, PlusIcon, ExportIcon, EditIcon, DeleteIcon, ArrowsUpDownIcon, ArrowUpIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
-import { formatDate } from '../src/utils/dateUtils';
+import { formatDate, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
+import { isManagerUser } from '../src/utils/rbac';
 import { useNotification } from '../contexts/NotificationContext';
 import { excelUtils } from '../src/utils/excelUtils';
 import { RecordHistoryModal } from '../components/modals/RecordHistoryModal';
@@ -62,7 +63,7 @@ const allColumns = [
 
 const Returns: React.FC = () => {
   const { showNotification } = useNotification();
-  const { selectedFacilityId, currentUser } = useBranch();
+  const { selectedFacilityId, currentUser, can } = useBranch();
   const [returnVouchers, setReturnVouchers] = useState<ReturnVoucher[]>([]);
   const [loading, setLoading] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
@@ -76,11 +77,10 @@ const Returns: React.FC = () => {
   const [voucherModal, setVoucherModal] = useState({ isOpen: false, type: '' });
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'ascending' | 'descending' } | null>(null);
   const [visibleColumns, setVisibleColumns] = useState(["code", "customer_name", "return_date", "total_amount", "reason", "handling_method", "handler_user"]);
-  const [timeFilter, setTimeFilter] = useState<{ filter: string; dates?: { from: Date; to: Date } }>({ filter: 'All time' });
+  const [timeFilter, setTimeFilter] = useState<{ filter: string; dates?: { from: Date; to: Date } }>({ filter: 'Tháng này' });
   const [historyModal, setHistoryModal] = useState<{ isOpen: boolean; recordId: string; recordCode: string } | null>(null);
 
-  const isAdmin = currentUser?.is_admin === true ||
-    ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
+  const isAdmin = isManagerUser(currentUser);
 
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
@@ -105,9 +105,7 @@ const Returns: React.FC = () => {
   const fetchReturnVouchers = async () => {
     try {
       setLoading(true);
-      const isAdmin = currentUser?.is_admin === true ||
-        ['admin', 'Admin', 'Quản trị viên', 'Kế toán HO', 'Ban Lãnh đạo', 'Quản lý Chi nhánh'].includes(currentUser?.role || '');
-      const employeeIdFilter = !isAdmin ? currentUser?.id : undefined;
+      const employeeIdFilter = !isManagerUser(currentUser) ? currentUser?.id : undefined;
       const data = await orderService.getReturnVouchers(selectedFacilityId || undefined, employeeIdFilter);
       setReturnVouchers(data);
 
@@ -140,49 +138,18 @@ const Returns: React.FC = () => {
   const sortedData = useMemo(() => {
     let sortableItems = [...returnVouchers];
 
-    // Time filtering
-    const now = new Date();
-    let fromDate: Date | null = null;
-    let toDate: Date | null = new Date();
-    toDate.setHours(23, 59, 59, 999);
-
-    switch (timeFilter.filter) {
-      case 'Hôm nay': fromDate = new Date(); fromDate.setHours(0, 0, 0, 0); break;
-      case 'Hôm qua':
-        fromDate = new Date();
-        fromDate.setDate(fromDate.getDate() - 1);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = new Date();
-        toDate.setDate(toDate.getDate() - 1);
-        toDate.setHours(23, 59, 59, 999);
-        break;
-      case 'Tuần này': fromDate = new Date(); const dayOfWeek = fromDate.getDay(); const diff = fromDate.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1); fromDate = new Date(fromDate.setDate(diff)); fromDate.setHours(0, 0, 0, 0); break;
-      case 'Tháng này': fromDate = new Date(now.getFullYear(), now.getMonth(), 1); break;
-      case 'Quý này': const quarter = Math.floor(now.getMonth() / 3); fromDate = new Date(now.getFullYear(), quarter * 3, 1); break;
-      case 'Năm nay': fromDate = new Date(now.getFullYear(), 0, 1); break;
-      case 'Tùy chọn':
-        fromDate = timeFilter.dates?.from ? new Date(timeFilter.dates.from) : null;
-        toDate = timeFilter.dates?.to ? new Date(timeFilter.dates.to) : null;
-        if (fromDate) fromDate.setHours(0, 0, 0, 0);
-        if (toDate) toDate.setHours(23, 59, 59, 999);
-        break;
-      default: fromDate = null; toDate = null; break; // All time
-    }
-
-    if (fromDate || toDate) {
-      sortableItems = sortableItems.filter(item => {
-        const itemDate = new Date(item.return_date);
-        if (fromDate && itemDate < fromDate) return false;
-        if (toDate && itemDate > toDate) return false;
-        return true;
-      });
+    // Time filtering (VN local calendar)
+    const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
+    if (range.fromDate || range.toDate) {
+      sortableItems = sortableItems.filter(item => isDateInFilterRange(item.return_date, range));
     }
 
     // Search filtering
+    const term = searchTerm.toLowerCase();
     sortableItems = sortableItems.filter(item =>
-      item.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.customer_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.related_order_code.toLowerCase().includes(searchTerm.toLowerCase())
+      (item.code || '').toLowerCase().includes(term) ||
+      (item.customer_name || '').toLowerCase().includes(term) ||
+      (item.related_order_code || '').toLowerCase().includes(term)
     );
 
     if (sortConfig) {
@@ -227,6 +194,31 @@ const Returns: React.FC = () => {
   const handlePrintVoucher = (item: ReturnVoucher) => {
     setPrintItem(item);
     setIsPrinting(true);
+  };
+
+  const handleExportAll = () => {
+    if (sortedData.length === 0) {
+      showNotification('Không có dữ liệu để xuất.', 'warning');
+      return;
+    }
+    try {
+      const rows = sortedData.map((item, idx) => ({
+        'STT': idx + 1,
+        'Mã phiếu': item.code,
+        'Khách hàng': item.customer_name,
+        'Đơn hàng gốc': item.related_order_code,
+        'Ngày trả': formatDate(item.return_date),
+        'Tổng tiền': item.total_amount || 0,
+        'Lý do': item.reason,
+        'Phương thức xử lý': item.handling_method,
+        'Người xử lý': item.assigned_user_names?.join(', ') || item.handler_user || ''
+      }));
+      excelUtils.exportToExcel(rows, `BaoCaoTraHang_${getTodayYYYYMMDD()}`, 'TraHang');
+      showNotification('Đang tải xuống file Excel báo cáo trả hàng...', 'success');
+    } catch (error) {
+      console.error('Export list error:', error);
+      showNotification('Xuất file thất bại.', 'error');
+    }
   };
 
   const handleExportVoucher = (item: ReturnVoucher) => {
@@ -290,8 +282,8 @@ const Returns: React.FC = () => {
         onSearch={setSearchTerm}
         searchPlaceholder="Tìm theo mã phiếu, khách hàng..."
         primaryActions={[
-          { label: 'Tạo phiếu trả hàng', icon: <PlusIcon />, onClick: () => setVoucherModal({ isOpen: true, type: 'return-voucher' }) },
-          { label: 'Xuất file', icon: <ExportIcon />, onClick: () => { }, variant: 'secondary' },
+          ...(can('sales_orders', 'create') ? [{ label: 'Tạo phiếu trả hàng', icon: <PlusIcon />, onClick: () => setVoucherModal({ isOpen: true, type: 'return-voucher' }) }] : []),
+          { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportAll, variant: 'secondary' },
         ]}
         columns={allColumns}
         visibleColumns={visibleColumns}
@@ -370,12 +362,16 @@ const Returns: React.FC = () => {
                                       Lịch sử
                                     </button>
                                   )}
-                                  <button onClick={() => handleEditClick(item)} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors whitespace-nowrap">
-                                    Sửa
-                                  </button>
-                                  <button onClick={() => handleDeleteClick(item)} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50 transition-colors whitespace-nowrap">
-                                    Xóa
-                                  </button>
+                                  {can('sales_orders', 'edit') && (
+                                    <button onClick={() => handleEditClick(item)} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors whitespace-nowrap">
+                                      Sửa
+                                    </button>
+                                  )}
+                                  {can('sales_orders', 'delete') && (
+                                    <button onClick={() => handleDeleteClick(item)} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50 transition-colors whitespace-nowrap">
+                                      Xóa
+                                    </button>
+                                  )}
                                 </div>
                               </div>
 

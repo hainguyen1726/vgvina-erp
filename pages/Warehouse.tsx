@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { formatDateTime, formatDate } from '../src/utils/dateUtils';
+import { formatDateTime, formatDate, getTodayYYYYMMDD } from '../src/utils/dateUtils';
+import { isManagerUser } from '../src/utils/rbac';
 import FilterBar from '../components/ui/FilterBar';
 import SummaryCard from '../components/ui/SummaryCard';
 import Pagination from '../components/ui/Pagination';
@@ -381,7 +382,7 @@ const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product, onClos
 import { useBranch } from '../contexts/BranchContext';
 
 const Warehouse: React.FC = () => {
-    const { selectedFacilityId, currentUser, facilities, availableBranches } = useBranch();
+    const { selectedFacilityId, currentUser, facilities, availableBranches, can } = useBranch();
     const { showNotification } = useNotification();
     const [products, setProducts] = useState<Product[]>([]);
     const [categories, setCategories] = useState<Category[]>([]);
@@ -446,8 +447,9 @@ const Warehouse: React.FC = () => {
     const [itemToDelete, setItemToDelete] = useState<Product | null>(null);
 
     // --- Permissions Check ---
-    const canDelete = currentUser?.is_admin;
-    const canEdit = currentUser?.is_admin || currentUser?.role === 'Nhân viên kho';
+    const canDelete = currentUser?.is_admin || can('products', 'delete');
+    const canEdit = currentUser?.is_admin || can('products', 'edit') || currentUser?.role === 'Nhân viên kho';
+    const canCreateProduct = currentUser?.is_admin || can('products', 'create') || currentUser?.role === 'Nhân viên kho';
 
     useEffect(() => {
         const handleResize = () => {
@@ -471,7 +473,8 @@ const Warehouse: React.FC = () => {
     };
 
     const { sortedProducts, totalQuantity } = useMemo(() => {
-        let sortableProducts = [...products].filter(p => p.name.toLowerCase().includes(searchTerm.toLowerCase()) || p.sku.toLowerCase().includes(searchTerm.toLowerCase()));
+        const term = searchTerm.toLowerCase();
+        let sortableProducts = [...products].filter(p => (p.name || '').toLowerCase().includes(term) || (p.sku || '').toLowerCase().includes(term));
 
         if (sortConfig !== null) {
             sortableProducts.sort((a, b) => {
@@ -605,7 +608,7 @@ const Warehouse: React.FC = () => {
             price: p.price
         }));
         const facilityName = selectedFacilityId ? (facilities.find(f => f.id === selectedFacilityId)?.name || 'Tất cả') : 'Tất cả';
-        excelUtils.exportInventoryList(dataToExport, `DanhSachTonKho_${new Date().toISOString().split('T')[0]}`, facilityName);
+        excelUtils.exportInventoryList(dataToExport, `DanhSachTonKho_${getTodayYYYYMMDD()}`, facilityName);
         showNotification(`Đã xuất danh sách ${sortedProducts.length} sản phẩm ra file Excel.`, 'success');
     };
 
@@ -702,9 +705,9 @@ const Warehouse: React.FC = () => {
                 onSearch={setSearchTerm}
                 searchPlaceholder="Tìm theo mã hoặc tên sản phẩm..."
                 primaryActions={[
-                    { label: 'Thêm sản phẩm', icon: <PlusIcon />, onClick: handleOpenCreate },
-                    { label: 'Tạo phiếu', icon: <PlusIcon />, onClick: () => { }, subActions: [{ label: 'Phiếu thu/chi', onClick: () => handleOpenVoucherModal('income-expense-voucher') }, { label: 'Phiếu nhập hàng', onClick: () => handleOpenVoucherModal('purchase-order') }, { label: 'Phiếu xuất hàng', onClick: () => handleOpenVoucherModal('delivery-note') }, { label: 'Thông báo công nợ khách', onClick: () => handleOpenVoucherModal('debt-notice') }, { label: 'Phiếu thanh lý', onClick: () => handleOpenVoucherModal('liquidation') }] },
-                    { label: 'Import Excel', icon: <ExcelIcon />, onClick: handleImportClick, variant: 'secondary' },
+                    ...(canCreateProduct ? [{ label: 'Thêm sản phẩm', icon: <PlusIcon />, onClick: handleOpenCreate }] : []),
+                    ...(isManagerUser(currentUser) || can('inventory', 'create') || can('sales_orders', 'create') ? [{ label: 'Tạo phiếu', icon: <PlusIcon />, onClick: () => { }, subActions: [{ label: 'Phiếu thu/chi', onClick: () => handleOpenVoucherModal('income-expense-voucher') }, { label: 'Phiếu nhập hàng', onClick: () => handleOpenVoucherModal('purchase-order') }, { label: 'Phiếu xuất hàng', onClick: () => handleOpenVoucherModal('delivery-note') }, { label: 'Thông báo công nợ khách', onClick: () => handleOpenVoucherModal('debt-notice') }, { label: 'Phiếu thanh lý', onClick: () => handleOpenVoucherModal('liquidation') }] }] : []),
+                    ...(canCreateProduct || canEdit ? [{ label: 'Import Excel', icon: <ExcelIcon />, onClick: handleImportClick, variant: 'secondary' as const }] : []),
                     { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportAll, variant: 'secondary' },
                     ...(currentUser?.is_admin ? [{ label: isSyncing ? 'Đang đồng bộ...' : '🔄 Đồng bộ tồn kho', onClick: handleSyncInventory, variant: 'secondary' as const }] : [])
                 ]}

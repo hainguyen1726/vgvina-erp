@@ -793,6 +793,170 @@ export const orderService = {
         return returnData;
     },
 
+    async updateReturnVoucher(id: string, payload: {
+        code?: string;
+        returnDate: string;
+        relatedOrderId: string;
+        assignedUserIds: string[];
+        reason: string;
+        handlingMethod: string;
+        items: {
+            productId: string;
+            quantity: number;
+            price: number;
+            notes?: string;
+        }[];
+        returnFee?: number;
+        discount?: number;
+        refundAccountId?: string;
+        notes?: string;
+        status?: string;
+        facilityId?: string;
+        partnerId?: string;
+    }) {
+        const { data: existingRv } = await supabase
+            .from('vgvina_return_vouchers')
+            .select('id, code, related_order_id')
+            .eq('id', id)
+            .single();
+
+        const effectiveCode = payload.code || existingRv?.code || `RET-${Date.now()}`;
+
+        // 1. Reverse and remove any existing refund transaction(s) safely before updating
+        const { data: oldRefundTxns } = await supabase
+            .from('vgvina_financial_transactions')
+            .select('id, amount, type, account_id, partner_id')
+            .or(`related_order_id.eq.${id},code.eq.REFUND-${effectiveCode}`);
+
+        const oldPartnerId = (oldRefundTxns || []).find(t => t.partner_id)?.partner_id || null;
+        for (const txn of oldRefundTxns || []) {
+            await supabase.from('vgvina_transaction_assignees').delete().eq('transaction_id', txn.id);
+            await supabase.from('vgvina_financial_transactions').delete().eq('id', txn.id);
+            if (txn.account_id) {
+                const amt = Number(txn.amount) || 0;
+                const reverseDelta = txn.type === 'INCOME' ? -amt : amt;
+                await accountService.adjustAccountBalance(txn.account_id, reverseDelta);
+            }
+        }
+
+        // 2. Update Return Voucher header
+        const { data: updatedRv, error: updateError } = await supabase
+            .from('vgvina_return_vouchers')
+            .update({
+                return_date: payload.returnDate,
+                related_order_id: payload.relatedOrderId,
+                reason: payload.reason,
+                handling_method: payload.handlingMethod,
+                return_fee: payload.returnFee || 0,
+                discount: payload.discount || 0,
+                refund_account_id: payload.refundAccountId || null,
+                notes: payload.notes,
+                status: payload.status || 'COMPLETED'
+            })
+            .eq('id', id)
+            .select()
+            .single();
+
+        if (updateError) throw updateError;
+
+        // 3. Replace Assignees & Items (DB triggers adjust inventory cleanly on DELETE + INSERT)
+        await supabase.from('vgvina_return_assignees').delete().eq('return_id', id);
+        if (payload.assignedUserIds.length > 0) {
+            await supabase.from('vgvina_return_assignees').insert(
+                payload.assignedUserIds.map(empId => ({ return_id: id, employee_id: empId }))
+            );
+        }
+
+        await supabase.from('vgvina_return_voucher_items').delete().eq('return_id', id);
+        const returnItems = payload.items.map(item => ({
+            return_id: id,
+            product_id: item.productId,
+            quantity: item.quantity,
+            price: item.price,
+            notes: item.notes
+        }));
+        const { error: itemsError } = await supabase
+            .from('vgvina_return_voucher_items')
+            .insert(returnItems);
+        if (itemsError) throw itemsError;
+
+        // 4. Resolve Sales vs Purchase & Partner
+        let isSales = true;
+        let resolvedPartnerId = payload.partnerId || null;
+        if (payload.relatedOrderId) {
+            const { data: salesOrder } = await supabase
+                .from('vgvina_sales_orders')
+                .select('id, customer_id')
+                .eq('id', payload.relatedOrderId)
+                .maybeSingle();
+            if (salesOrder) {
+                isSales = true;
+                if (!resolvedPartnerId) resolvedPartnerId = salesOrder.customer_id;
+            } else {
+                const { data: purchaseOrder } = await supabase
+                    .from('vgvina_purchase_orders')
+                    .select('id, supplier_id')
+                    .eq('id', payload.relatedOrderId)
+                    .maybeSingle();
+                if (purchaseOrder) {
+                    isSales = false;
+                    if (!resolvedPartnerId) resolvedPartnerId = purchaseOrder.supplier_id;
+                }
+            }
+        }
+
+        const totalRefund = payload.items.reduce((sum, item) => sum + Math.round(item.quantity * item.price), 0)
+            - (payload.returnFee || 0)
+            - (payload.discount || 0);
+
+        if (payload.status !== 'PENDING' && payload.refundAccountId && payload.items.length > 0 && totalRefund > 0) {
+            const txnType = isSales ? 'EXPENSE' : 'INCOME';
+            const { data: txn } = await supabase.from('vgvina_financial_transactions').insert({
+                code: `REFUND-${effectiveCode}`,
+                type: txnType,
+                transaction_date: payload.returnDate,
+                amount: totalRefund,
+                description: `Hoàn tiền cho phiếu trả hàng ${effectiveCode}`,
+                account_id: payload.refundAccountId,
+                employee_id: payload.assignedUserIds.length > 0 ? payload.assignedUserIds[0] : null,
+                facility_id: payload.facilityId || null,
+                partner_id: resolvedPartnerId || null,
+                related_order_id: id,
+                related_order_type: 'RETURN'
+            }).select().single();
+
+            if (txn && payload.assignedUserIds.length > 0) {
+                await supabase.from('vgvina_transaction_assignees').insert(
+                    payload.assignedUserIds.map(empId => ({ transaction_id: txn.id, employee_id: empId }))
+                );
+            }
+
+            const balanceDelta = txnType === 'INCOME' ? totalRefund : -totalRefund;
+            await accountService.adjustAccountBalance(payload.refundAccountId, balanceDelta);
+        }
+
+        if (oldPartnerId && oldPartnerId !== resolvedPartnerId) {
+            await debtService.reconcilePartnerDebts(oldPartnerId, 'Hệ thống');
+        }
+        if (resolvedPartnerId) {
+            await debtService.reconcilePartnerDebts(resolvedPartnerId, 'Hệ thống');
+        } else {
+            await accountService.syncDebtAccountsBalance();
+        }
+
+        return updatedRv;
+    },
+
+    async deleteScrappingVoucher(id: string): Promise<void> {
+        await supabase.from('vgvina_scrapping_voucher_items').delete().eq('scrapping_id', id);
+        await supabase.from('vgvina_scrapping_assignees').delete().eq('scrapping_id', id);
+        const { error } = await supabase
+            .from('vgvina_scrapping_vouchers')
+            .delete()
+            .eq('id', id);
+        if (error) throw error;
+    },
+
     // ============================================
     // SCRAPPING VOUCHER
     // ============================================
