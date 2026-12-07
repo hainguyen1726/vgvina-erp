@@ -4,7 +4,7 @@ import { accountService } from './accountService';
 import { computeFifoDebtReconciliation, OrderSnapshot, PaymentCredit } from '../utils/debtReconcileCore';
 
 export const debtService = {
-    async getDebts(facilityId?: string, employeeId?: number): Promise<Debt[]> {
+    async getDebts(facilityId?: string, employeeId?: number, options?: { unpaidOnly?: boolean }): Promise<Debt[]> {
         let query = supabase
             .from('vgvina_debt_transactions')
             .select(
@@ -34,6 +34,10 @@ export const debtService = {
 
         if (employeeId) {
             query = query.eq('vgvina_debt_assignees.employee_id', employeeId);
+        }
+
+        if (options?.unpaidOnly) {
+            query = query.neq('status', 'PAID');
         }
 
         const { data, error } = await query;

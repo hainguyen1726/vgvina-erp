@@ -5,6 +5,7 @@ import { userService } from '../src/services/userService';
 import { User } from '../types';
 import { isHkdSite } from '../src/utils/tenant';
 import { hasPermission } from '../src/utils/rbac';
+import { selectBestMatchedUser } from '../src/utils/orderAndAuthCore';
 
 interface CurrentUser {
   id: number;
@@ -49,6 +50,18 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   useEffect(() => {
     fetchData();
+
+    if (isHkdSite()) return;
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        setCurrentUser(null);
+      } else if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+        fetchData();
+      }
+    });
+
+    return () => subscription.unsubscribe();
   }, []);
 
   const fetchData = async () => {
@@ -127,8 +140,13 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
         if (authUser) {
           const filterParts = [];
-          if (authUser.email) filterParts.push(`email.eq.${authUser.email}`);
-          if (authUser.phone) filterParts.push(`phone_number.eq.${authUser.phone}`);
+          if (authUser.email) {
+            const escapedEmail = authUser.email.trim().replace(/[%_]/g, '\\$&');
+            filterParts.push(`email.ilike.${escapedEmail}`);
+          }
+          if (authUser.phone) {
+            filterParts.push(`phone_number.eq.${authUser.phone.trim()}`);
+          }
 
           if (filterParts.length === 0) {
             setCurrentUser(null);
@@ -138,9 +156,9 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
           const { data, error } = await baseQuery
             .or(filterParts.join(','))
-            .maybeSingle();
+            .limit(10);
 
-          matchedUser = data;
+          matchedUser = selectBestMatchedUser(data as any[], authUser.email, authUser.phone);
           userError = error;
         }
       }

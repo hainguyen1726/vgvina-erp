@@ -1,5 +1,5 @@
-import React, { Suspense, useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { supabase } from './src/supabaseClient';
 import Layout from './components/layout/Layout';
 import Dashboard from './pages/Dashboard';
@@ -183,6 +183,63 @@ const ProtectedRoutes = ({ children }: { children: React.ReactElement }) => {
   return children;
 };
 
+const VersionWatcher: React.FC = () => {
+  const location = useLocation();
+  const isCheckingRef = useRef(false);
+  const lastCheckAtRef = useRef(0);
+
+  const checkAppVersion = async (force: boolean = false) => {
+    const now = Date.now();
+    if (isCheckingRef.current) return;
+    if (!force && now - lastCheckAtRef.current < 60_000) return;
+
+    isCheckingRef.current = true;
+    lastCheckAtRef.current = now;
+    try {
+      const res = await fetch(`/index.html?t=${now}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const html = await res.text();
+      const match = html.match(/\/assets\/index-[^"']+\.js/);
+      if (!match) return;
+      const serverScript = match[0];
+      const currentScript = document.querySelector('script[src*="/assets/index-"]')?.getAttribute('src');
+      if (currentScript && serverScript && currentScript !== serverScript) {
+        console.info('Phát hiện phiên bản mới, tự động tải lại trang...');
+        window.location.reload();
+      }
+    } catch {
+      // Bỏ qua lỗi mạng
+    } finally {
+      isCheckingRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    const onFocus = () => checkAppVersion(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkAppVersion(true);
+      }
+    };
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = setInterval(() => checkAppVersion(true), 15 * 60 * 1000);
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(interval);
+    };
+  }, []);
+
+  useEffect(() => {
+    checkAppVersion(false);
+  }, [location.pathname]);
+
+  return null;
+};
+
 const App: React.FC = () => {
   useEffect(() => {
     if (isHkdSite()) {
@@ -203,52 +260,11 @@ const App: React.FC = () => {
     }
   }, []);
 
-  // Tự động kiểm tra bản build mới khi người dùng mở lại tab hoặc bật máy tính hôm sau
-  useEffect(() => {
-    let isChecking = false;
-    const checkAppVersion = async () => {
-      if (isChecking) return;
-      isChecking = true;
-      try {
-        const res = await fetch(`/index.html?t=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const html = await res.text();
-        const match = html.match(/\/assets\/index-[^"']+\.js/);
-        if (!match) return;
-        const serverScript = match[0];
-        const currentScript = document.querySelector('script[src*="/assets/index-"]')?.getAttribute('src');
-        if (currentScript && serverScript && currentScript !== serverScript) {
-          console.info('Phát hiện phiên bản mới, tự động tải lại trang...');
-          window.location.reload();
-        }
-      } catch (err) {
-        // Bỏ qua lỗi mạng
-      } finally {
-        isChecking = false;
-      }
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        checkAppVersion();
-      }
-    };
-
-    window.addEventListener('focus', checkAppVersion);
-    document.addEventListener('visibilitychange', handleVisibility);
-    const interval = setInterval(checkAppVersion, 15 * 60 * 1000); // 15 phút kiểm tra 1 lần
-
-    return () => {
-      window.removeEventListener('focus', checkAppVersion);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      clearInterval(interval);
-    };
-  }, []);
-
   return (
     <NotificationProvider>
       <Notification />
       <BrowserRouter>
+        <VersionWatcher />
         <ErrorBoundary>
           <Routes>
             {/* Public routes */}

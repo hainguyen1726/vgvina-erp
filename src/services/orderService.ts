@@ -2,9 +2,7 @@ import { supabase } from '../supabaseClient';
 import { SalesOrder, PurchaseOrder, OrderItem, OrderStatus, TransactionType } from '../../types';
 import { debtService } from './debtService';
 import { accountService } from './accountService';
-
-const isEffectiveOrderStatus = (status?: string | null): boolean =>
-    status === 'COMPLETED' || status === 'DELIVERED';
+import { isEffectiveOrderStatus, planOrderUpdateFlow } from '../utils/orderAndAuthCore';
 
 // Types for creating orders (omitting auto-generated fields)
 export interface CreateOrderPayload {
@@ -1013,7 +1011,11 @@ export const orderService = {
             .from('vgvina_scrapping_voucher_items')
             .insert(scrappingItems);
 
-        if (itemsError) throw itemsError;
+        if (itemsError) {
+            await supabase.from('vgvina_scrapping_assignees').delete().eq('scrapping_id', scrappingId);
+            await supabase.from('vgvina_scrapping_vouchers').delete().eq('id', scrappingId);
+            throw itemsError;
+        }
 
         return scrappingData;
     },
@@ -1113,17 +1115,32 @@ export const orderService = {
 
             if (!returnsData || returnsData.length === 0) return [];
 
-            // Fetch sales orders to match customer name and facility_id
-            const { data: salesOrders, error: salesError } = await supabase
-                .from('vgvina_sales_orders')
-                .select('id, code, facility_id, partner:customer_id ( name )');
-            if (salesError) throw salesError;
+            // Fetch ONLY the sales/purchase orders actually referenced by return vouchers
+            const relatedOrderIds = Array.from(
+                new Set(returnsData.map((r: any) => r.related_order_id).filter(Boolean))
+            ) as string[];
 
-            // Fetch purchase orders to match supplier name and facility_id
-            const { data: purchaseOrders, error: purchaseError } = await supabase
-                .from('vgvina_purchase_orders')
-                .select('id, code, facility_id, partner:supplier_id ( name )');
-            if (purchaseError) throw purchaseError;
+            const salesOrders: any[] = [];
+            const purchaseOrders: any[] = [];
+            const CHUNK_SIZE = 200;
+
+            for (let i = 0; i < relatedOrderIds.length; i += CHUNK_SIZE) {
+                const chunk = relatedOrderIds.slice(i, i + CHUNK_SIZE);
+                const [salesRes, purchaseRes] = await Promise.all([
+                    supabase
+                        .from('vgvina_sales_orders')
+                        .select('id, code, facility_id, partner:customer_id ( name )')
+                        .in('id', chunk),
+                    supabase
+                        .from('vgvina_purchase_orders')
+                        .select('id, code, facility_id, partner:supplier_id ( name )')
+                        .in('id', chunk),
+                ]);
+                if (salesRes.error) throw salesRes.error;
+                if (purchaseRes.error) throw purchaseRes.error;
+                if (salesRes.data) salesOrders.push(...salesRes.data);
+                if (purchaseRes.data) purchaseOrders.push(...purchaseRes.data);
+            }
 
             const salesMap = new Map(salesOrders.map(o => [o.id, o]));
             const purchaseMap = new Map(purchaseOrders.map(o => [o.id, o]));
@@ -1320,6 +1337,16 @@ export const orderService = {
         }
     },
     async deleteSalesOrder(id: string) {
+        const { data: linkedReturns } = await supabase
+            .from('vgvina_return_vouchers')
+            .select('id, code')
+            .eq('related_order_id', id)
+            .limit(1);
+
+        if (linkedReturns && linkedReturns.length > 0) {
+            throw new Error(`Không thể xóa đơn hàng này vì đã có phiếu trả hàng liên kết (${linkedReturns[0].code}). Vui lòng xóa phiếu trả hàng trước.`);
+        }
+
         const { data: order } = await supabase
             .from('vgvina_sales_orders')
             .select('customer_id')
@@ -1328,8 +1355,9 @@ export const orderService = {
 
         // 1. Cleanup transactions and reverse balances
         await this.cleanupTransactions(id, 'SALES');
-        // 2. Delete items
+        // 2. Delete items & assignees
         await supabase.from('vgvina_sales_order_items').delete().eq('order_id', id);
+        await supabase.from('vgvina_sales_order_assignees').delete().eq('order_id', id);
         // 3. Delete order
         const { error } = await supabase.from('vgvina_sales_orders').delete().eq('id', id);
         if (error) throw error;
@@ -1342,6 +1370,16 @@ export const orderService = {
     },
 
     async deletePurchaseOrder(id: string) {
+        const { data: linkedReturns } = await supabase
+            .from('vgvina_return_vouchers')
+            .select('id, code')
+            .eq('related_order_id', id)
+            .limit(1);
+
+        if (linkedReturns && linkedReturns.length > 0) {
+            throw new Error(`Không thể xóa phiếu nhập này vì đã có phiếu trả hàng liên kết (${linkedReturns[0].code}). Vui lòng xóa phiếu trả hàng trước.`);
+        }
+
         const { data: order } = await supabase
             .from('vgvina_purchase_orders')
             .select('supplier_id')
@@ -1350,8 +1388,9 @@ export const orderService = {
 
         // 1. Cleanup transactions and reverse balances
         await this.cleanupTransactions(id, 'PURCHASE');
-        // 2. Delete items
+        // 2. Delete items & assignees
         await supabase.from('vgvina_purchase_order_items').delete().eq('order_id', id);
+        await supabase.from('vgvina_purchase_order_assignees').delete().eq('order_id', id);
         // 3. Delete order
         const { error } = await supabase.from('vgvina_purchase_orders').delete().eq('id', id);
         if (error) throw error;
@@ -1401,7 +1440,7 @@ export const orderService = {
     },
 
     async updateSalesOrder(id: string, payload: Partial<CreateOrderPayload>) {
-        // 1. Fetch existing order to merge and check status
+        // 1. Fetch existing order to merge and check status/facility/partner transitions
         const { data: existing } = await supabase
             .from('vgvina_sales_orders')
             .select('*')
@@ -1412,27 +1451,50 @@ export const orderService = {
 
         const oldStatus = existing.status;
         const newStatus = payload.status || oldStatus;
+        const nextCustomerId = payload.partnerId !== undefined ? toNullableUuid(payload.partnerId) : existing.customer_id;
+        const nextFacilityId = payload.facilityId !== undefined ? toNullableUuid(payload.facilityId) : existing.facility_id;
+        const nextAccountId = payload.accountId !== undefined ? toNullableUuid(payload.accountId) : existing.account_id;
+
+        const plan = planOrderUpdateFlow({
+            oldStatus,
+            newStatus,
+            oldFacilityId: existing.facility_id,
+            newFacilityId: nextFacilityId,
+            oldPartnerId: existing.customer_id,
+            newPartnerId: nextCustomerId,
+        });
 
         // 2. Cleanup old transactions if it was previously effective (COMPLETED/DELIVERED)
-        if (isEffectiveOrderStatus(oldStatus)) {
+        if (plan.wasEffective) {
             await this.cleanupTransactions(id, 'SALES');
         }
 
-        // 3. Update Order record (keep old status for now so item triggers are status-aware correctly)
-        //    We will update the status at the end to avoid double-deduction via status-change trigger
+        // 2b. If facility changed on an effective order, bounce status to PENDING BEFORE changing facility_id
+        //     so DB status trigger reverses inventory on the OLD facility cleanly.
+        if (plan.mustBounceToPendingBeforeHeaderUpdate) {
+            const { error: bounceError } = await supabase
+                .from('vgvina_sales_orders')
+                .update({ status: 'PENDING' })
+                .eq('id', id);
+            if (bounceError) throw bounceError;
+        }
+
+        // 3. Update Order record (keep intermediateStatus during item sync so DB triggers don't double-apply)
         const { error: orderError } = await supabase
             .from('vgvina_sales_orders')
             .update({
                 code: payload.code,
-                customer_id: payload.partnerId,
-                facility_id: payload.facilityId,
-                assigned_user_id: payload.assignedUserIds && payload.assignedUserIds.length > 0 ? payload.assignedUserIds[0] : undefined,
+                customer_id: nextCustomerId,
+                facility_id: nextFacilityId,
+                assigned_user_id: payload.assignedUserIds
+                    ? (payload.assignedUserIds.length > 0 ? toNullableUuid(payload.assignedUserIds[0]) : null)
+                    : undefined,
                 order_date: payload.orderDate,
-                status: oldStatus, // Keep old status during item sync
+                status: plan.intermediateStatus,
                 total_amount: payload.totalAmount,
                 amount_paid: payload.amountPaid,
                 notes: payload.notes,
-                account_id: payload.accountId
+                account_id: nextAccountId
             })
             .eq('id', id);
 
@@ -1446,7 +1508,7 @@ export const orderService = {
             }
         }
 
-        // 4. Sync items while order is in old status (so item triggers won't double-deduct)
+        // 4. Sync items while order is in intermediateStatus
         if (payload.items) {
             await supabase.from('vgvina_sales_order_items').delete().eq('order_id', id);
             const orderItems = payload.items.map(item => ({
@@ -1460,9 +1522,9 @@ export const orderService = {
             if (itemsError) throw itemsError;
         }
 
-        // 5. Now update status — if changing to COMPLETED, the DB status-change trigger fires HERE
-        //    and sees the FINAL items (after sync above), so inventory is deducted exactly once
-        if (newStatus !== oldStatus) {
+        // 5. Now update status — if changing to COMPLETED/DELIVERED, DB status-change trigger fires HERE
+        //    and sees the FINAL facility_id & items, so inventory is deducted on the target facility once.
+        if (newStatus !== plan.intermediateStatus) {
             const { error: statusError } = await supabase
                 .from('vgvina_sales_orders')
                 .update({ status: newStatus })
@@ -1470,21 +1532,23 @@ export const orderService = {
             if (statusError) throw statusError;
         }
 
-        // 6. Regenerate transactions if status is effective (COMPLETED/DELIVERED)
-        if (isEffectiveOrderStatus(newStatus)) {
+        // 6. Regenerate transactions if status is effective, AND reconcile any affected partners
+        const operator = payload.operatorName || 'Hệ thống';
+        if (plan.willBeEffective) {
             const fullPayload: CreateOrderPayload = {
                 code: payload.code || existing.code,
-                partnerId: payload.partnerId || existing.customer_id,
-                facilityId: payload.facilityId || existing.facility_id,
+                partnerId: nextCustomerId || '',
+                facilityId: nextFacilityId || '',
                 assignedUserIds: payload.assignedUserIds || [],
                 orderDate: payload.orderDate || existing.order_date,
                 status: newStatus as OrderStatus,
                 items: payload.items || [],
                 totalAmount: payload.totalAmount ?? existing.total_amount,
                 amountPaid: payload.amountPaid ?? existing.amount_paid,
-                discount: payload.discount ?? (existing as any).discount ?? 0,
-                notes: payload.notes || existing.notes,
-                accountId: payload.accountId || (existing as any).account_id
+                discount: payload.discount ?? 0,
+                notes: payload.notes ?? existing.notes,
+                accountId: nextAccountId || undefined,
+                operatorName: operator,
             };
 
             if (!payload.assignedUserIds && existing.assigned_user_id) {
@@ -1493,11 +1557,19 @@ export const orderService = {
 
             await this.handleTransactions(id, 'SALES', fullPayload);
         }
+
+        if (plan.partnersToReconcileAfterCleanup.length > 0) {
+            for (const pid of plan.partnersToReconcileAfterCleanup) {
+                await debtService.reconcilePartnerDebts(pid, operator);
+            }
+        } else if (plan.wasEffective && !plan.willBeEffective) {
+            await accountService.syncDebtAccountsBalance();
+        }
     },
 
 
     async updatePurchaseOrder(id: string, payload: Partial<CreateOrderPayload>) {
-        // 1. Fetch existing order to merge and check status
+        // 1. Fetch existing order to merge and check status/facility/partner transitions
         const { data: existing } = await supabase
             .from('vgvina_purchase_orders')
             .select('*')
@@ -1508,26 +1580,50 @@ export const orderService = {
 
         const oldStatus = existing.status;
         const newStatus = payload.status || oldStatus;
+        const nextSupplierId = payload.partnerId !== undefined ? toNullableUuid(payload.partnerId) : existing.supplier_id;
+        const nextFacilityId = payload.facilityId !== undefined ? toNullableUuid(payload.facilityId) : existing.facility_id;
+        const nextAccountId = payload.accountId !== undefined ? toNullableUuid(payload.accountId) : existing.account_id;
+
+        const plan = planOrderUpdateFlow({
+            oldStatus,
+            newStatus,
+            oldFacilityId: existing.facility_id,
+            newFacilityId: nextFacilityId,
+            oldPartnerId: existing.supplier_id,
+            newPartnerId: nextSupplierId,
+        });
 
         // 2. Cleanup old transactions if it was previously effective (COMPLETED/DELIVERED)
-        if (isEffectiveOrderStatus(oldStatus)) {
+        if (plan.wasEffective) {
             await this.cleanupTransactions(id, 'PURCHASE');
         }
 
-        // 3. Update Order record (keep old status during item sync so DB triggers don't double-apply)
+        // 2b. If facility changed on an effective order, bounce status to PENDING BEFORE changing facility_id
+        //     so DB status trigger reverses inventory on the OLD facility cleanly.
+        if (plan.mustBounceToPendingBeforeHeaderUpdate) {
+            const { error: bounceError } = await supabase
+                .from('vgvina_purchase_orders')
+                .update({ status: 'PENDING' })
+                .eq('id', id);
+            if (bounceError) throw bounceError;
+        }
+
+        // 3. Update Order record (keep intermediateStatus during item sync so DB triggers don't double-apply)
         const { error: orderError } = await supabase
             .from('vgvina_purchase_orders')
             .update({
                 code: payload.code,
-                supplier_id: payload.partnerId,
-                facility_id: payload.facilityId,
-                assigned_user_id: payload.assignedUserIds && payload.assignedUserIds.length > 0 ? payload.assignedUserIds[0] : undefined,
+                supplier_id: nextSupplierId,
+                facility_id: nextFacilityId,
+                assigned_user_id: payload.assignedUserIds
+                    ? (payload.assignedUserIds.length > 0 ? toNullableUuid(payload.assignedUserIds[0]) : null)
+                    : undefined,
                 order_date: payload.orderDate,
-                status: oldStatus,
+                status: plan.intermediateStatus,
                 total_amount: payload.totalAmount,
                 amount_paid: payload.amountPaid,
                 notes: payload.notes,
-                account_id: payload.accountId
+                account_id: nextAccountId
             })
             .eq('id', id);
 
@@ -1554,8 +1650,8 @@ export const orderService = {
             if (itemsError) throw itemsError;
         }
 
-        // 4. Update status last so status-change trigger sees final items
-        if (newStatus !== oldStatus) {
+        // 4. Update status last so status-change trigger sees final facility_id & items
+        if (newStatus !== plan.intermediateStatus) {
             const { error: statusError } = await supabase
                 .from('vgvina_purchase_orders')
                 .update({ status: newStatus })
@@ -1563,21 +1659,23 @@ export const orderService = {
             if (statusError) throw statusError;
         }
 
-        // 5. Regenerate transactions if status is effective (COMPLETED/DELIVERED)
-        if (isEffectiveOrderStatus(newStatus)) {
+        // 5. Regenerate transactions if status is effective, AND reconcile any affected partners
+        const operator = payload.operatorName || 'Hệ thống';
+        if (plan.willBeEffective) {
             const fullPayload: CreateOrderPayload = {
                 code: payload.code || existing.code,
-                partnerId: payload.partnerId || existing.supplier_id,
-                facilityId: payload.facilityId || existing.facility_id,
+                partnerId: nextSupplierId || '',
+                facilityId: nextFacilityId || '',
                 assignedUserIds: payload.assignedUserIds || [],
                 orderDate: payload.orderDate || existing.order_date,
                 status: newStatus as OrderStatus,
                 items: payload.items || [],
                 totalAmount: payload.totalAmount ?? existing.total_amount,
                 amountPaid: payload.amountPaid ?? existing.amount_paid,
-                discount: payload.discount ?? (existing as any).discount ?? 0,
-                notes: payload.notes || existing.notes,
-                accountId: payload.accountId || (existing as any).account_id
+                discount: payload.discount ?? 0,
+                notes: payload.notes ?? existing.notes,
+                accountId: nextAccountId || undefined,
+                operatorName: operator,
             };
 
             if (!payload.assignedUserIds && existing.assigned_user_id) {
@@ -1585,6 +1683,14 @@ export const orderService = {
             }
 
             await this.handleTransactions(id, 'PURCHASE', fullPayload);
+        }
+
+        if (plan.partnersToReconcileAfterCleanup.length > 0) {
+            for (const pid of plan.partnersToReconcileAfterCleanup) {
+                await debtService.reconcilePartnerDebts(pid, operator);
+            }
+        } else if (plan.wasEffective && !plan.willBeEffective) {
+            await accountService.syncDebtAccountsBalance();
         }
     }
 };

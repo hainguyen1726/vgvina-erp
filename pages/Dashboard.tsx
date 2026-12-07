@@ -234,7 +234,7 @@ const Dashboard: React.FC = () => {
                 const [txsRes, ordersRes, debtsRes, stockRes] = await Promise.allSettled([
                     transactionService.getTransactions(undefined, undefined, selectedFacilityId || undefined, undefined, undefined, startDate),
                     orderService.getSalesOrders(selectedFacilityId || undefined, undefined, startDate),
-                    debtService.getDebts(selectedFacilityId || undefined),
+                    debtService.getDebts(selectedFacilityId || undefined, undefined, { unpaidOnly: true }),
                     productService.getInventoryValueAtCost(selectedFacilityId || undefined)
                 ]);
 
@@ -314,7 +314,7 @@ const Dashboard: React.FC = () => {
         try {
             await transactionService.deleteTransaction(target.id);
             setTransactions(prev => prev.filter(t => t.id !== target.id));
-            const refreshedDebts = await debtService.getDebts(selectedFacilityId || undefined).catch(() => null);
+            const refreshedDebts = await debtService.getDebts(selectedFacilityId || undefined, undefined, { unpaidOnly: true }).catch(() => null);
             if (refreshedDebts) setDebts(refreshedDebts);
             showNotification(`Đã xóa giao dịch: ${target.code}`, 'success');
         } catch (err: any) {
