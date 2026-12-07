@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import FilterBar from '../components/ui/FilterBar';
-import { formatDate, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
-import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
+import { isManagerUser, getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
 import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import { FinancialTransaction, TransactionType } from '../types';
 import { ArrowUpIcon, ChevronDownIcon, ArrowsUpDownIcon, EditIcon, DeleteIcon, ChevronLeftIcon, ChevronRightIcon, ExportIcon } from '../components/icons/Icons';
@@ -115,13 +115,14 @@ const findDuplicates = (transactions: FinancialTransaction[]) => {
   const groups: Record<string, FinancialTransaction[]> = {};
 
   transactions.forEach(t => {
-    // Create a unique key based on the specified criteria
+    // Compare calendar date (YYYY-MM-DD in VN timezone) rather than exact timestamp down to milliseconds
+    const dateDay = formatDateToYYYYMMDD(t.transaction_date) || String(t.transaction_date || '').slice(0, 10);
     const key = [
-      t.transaction_date,
+      dateDay,
       t.type,
-      t.amount,
-      t.description,
-      t.partner_name || 'N/A'
+      Number(t.amount) || 0,
+      (t.description || '').trim(),
+      (t.partner_name || 'N/A').trim()
     ].join('||');
 
     if (!groups[key]) {
@@ -158,10 +159,11 @@ const ReportDuplicates: React.FC = () => {
     try {
       setLoading(true);
       const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'finance');
+      const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
       const data = await transactionService.getTransactions(
         'All',
         undefined,
-        selectedFacilityId || undefined,
+        scopedFacility,
         employeeIdFilter
       );
       setTransactions(data.filter(t => !isVirtualDebtTransaction(t)));

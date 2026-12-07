@@ -10,11 +10,13 @@ import { Partner, SalesOrder, FinancialTransaction, DebtWarningItem, OverdueOrde
 import SearchableSelect from '../components/ui/SearchableSelect';
 import Pagination from '../components/ui/Pagination';
 import { ExportIcon, SearchIcon, ChevronLeftIcon, ChevronRightIcon, PrintIcon, CloseIcon } from '../components/icons/Icons';
-import * as XLSX from 'xlsx-js-style';
 import PrintVoucherTemplate from '../components/print/PrintVoucherTemplate';
-import { fetchAllRows } from '../src/utils/supabasePagination';
+import { fetchAllRows, fetchInChunks } from '../src/utils/supabasePagination';
 import { getReturnNetTotal } from '../src/utils/debtNoticeCalculator';
+import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import { formatDateToYYYYMMDD, getTodayYYYYMMDD } from '../src/utils/dateUtils';
+import { getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
+import { getFileNameWithPrefix } from '../src/utils/excelUtils';
 
 const formatCurrency = (val: number) => {
   return Math.round(val || 0).toLocaleString('vi-VN') + ' ₫';
@@ -28,7 +30,8 @@ const formatDate = (dateStr: string) => {
 
 export const DebtWarning: React.FC = () => {
   const { showNotification } = useNotification();
-  const { selectedBranch, selectedFacilityId, currentUser } = useBranch();
+  const { selectedBranch, selectedFacilityId, currentUser, can } = useBranch();
+  const canEditDueDays = can('debt', 'edit') || can('partners', 'edit');
 
   // State
   const [activeTab, setActiveTab] = useState<'WARNINGS' | 'SETTINGS'>('WARNINGS');
@@ -69,12 +72,14 @@ export const DebtWarning: React.FC = () => {
     try {
       setLoading(true);
 
+      const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
+
       const partnersPromise = (async () => {
         try {
           const allPartners = await fetchAllRows<any>((from, to) =>
             supabase
               .from('vgvina_partners')
-              .select('id, name, phone, address, tax_code, payment_due_days, type, payment_term')
+              .select('id, name, phone, address, tax_code, payment_due_days, type, payment_term, assigned_user_id')
               .order('id', { ascending: true })
               .range(from, to)
           );
@@ -99,7 +104,7 @@ export const DebtWarning: React.FC = () => {
               .in('status', ['COMPLETED', 'DELIVERED'])
               .order('order_date', { ascending: false })
               .range(from, to);
-            if (selectedFacilityId) q = q.eq('facility_id', selectedFacilityId);
+            if (scopedFacility) q = q.eq('facility_id', scopedFacility);
             return q;
           });
 
@@ -120,11 +125,14 @@ export const DebtWarning: React.FC = () => {
           const data = await fetchAllRows<any>((from, to) => {
             let q = supabase
               .from('vgvina_financial_transactions')
-              .select('id, code, type, transaction_date, amount, partner_id, related_order_id, account:account_id(name)')
-              .eq('type', 'INCOME')
+              .select('id, code, type, transaction_date, amount, partner_id, facility_id, related_order_id, account:account_id(name)')
+              .in('type', ['INCOME', 'EXPENSE'])
+              .not('partner_id', 'is', null)
               .order('id', { ascending: true })
               .range(from, to);
-            if (selectedFacilityId) q = q.eq('facility_id', selectedFacilityId);
+            if (scopedFacility) {
+              q = q.or(`facility_id.eq.${scopedFacility},facility_id.is.null`);
+            }
             return q;
           });
           return (data || []).map((t: any) => ({
@@ -134,7 +142,7 @@ export const DebtWarning: React.FC = () => {
             transaction_date: t.transaction_date,
             amount: Number(t.amount) || 0,
             partnerId: t.partner_id ? String(t.partner_id) : undefined,
-            account_name: (t.account as any)?.name || '',
+            account_name: Array.isArray(t.account) ? (t.account[0]?.name || '') : ((t.account as any)?.name || ''),
             related_order_id: t.related_order_id ? String(t.related_order_id) : undefined
           }));
         } catch (e) {
@@ -148,8 +156,9 @@ export const DebtWarning: React.FC = () => {
           const data = await fetchAllRows<any>((from, to) =>
             supabase
               .from('vgvina_return_vouchers')
-              .select('id, related_order_id, status, return_fee, discount, items:vgvina_return_voucher_items(quantity, price)')
+              .select('id, related_order_id, status, handling_method, return_fee, discount, items:vgvina_return_voucher_items(quantity, price)')
               .in('status', ['COMPLETED', 'APPROVED'])
+              .eq('handling_method', 'Trừ công nợ')
               .order('id', { ascending: true })
               .range(from, to)
           );
@@ -214,14 +223,15 @@ export const DebtWarning: React.FC = () => {
     salesOrders.forEach(o => orderByIdMap.set(o.id, o));
 
     (transactions || []).forEach((t: any) => {
-      if (t.type !== TransactionType.INCOME && String(t.type) !== 'INCOME') return;
-      if (t.account_name === 'TK KN' || t.account_name === 'TK Nợ NCC') return;
-      if (t.code && (t.code.startsWith('PT(N)') || t.code.startsWith('PC(N)'))) return;
+      if (isVirtualDebtTransaction({ code: t.code, account_name: t.account_name })) return;
+      const isIncome = t.type === TransactionType.INCOME || String(t.type) === 'INCOME';
+      const isExpense = t.type === TransactionType.EXPENSE || String(t.type) === 'EXPENSE';
+      if (!isIncome && !isExpense) return;
 
       const amt = Number(t.amount) || 0;
       if (amt <= 0) return;
 
-      if (t.related_order_id && orderByIdMap.has(t.related_order_id)) {
+      if (isIncome && t.related_order_id && orderByIdMap.has(t.related_order_id)) {
         linkedPaidByOrderMap.set(
           t.related_order_id,
           (linkedPaidByOrderMap.get(t.related_order_id) || 0) + amt
@@ -229,18 +239,20 @@ export const DebtWarning: React.FC = () => {
         return;
       }
 
+      const delta = isIncome ? amt : -amt;
       if (t.partnerId) {
         const pId = String(t.partnerId);
-        paymentsByPartnerMap.set(pId, (paymentsByPartnerMap.get(pId) || 0) + amt);
+        paymentsByPartnerMap.set(pId, (paymentsByPartnerMap.get(pId) || 0) + delta);
       }
       if (t.partner_name) {
         const pName = t.partner_name.trim().toLowerCase();
-        paymentsByPartnerMap.set(pName, (paymentsByPartnerMap.get(pName) || 0) + amt);
+        paymentsByPartnerMap.set(pName, (paymentsByPartnerMap.get(pName) || 0) + delta);
       }
     });
 
-    // Add approved return vouchers into partner credit pool (reduces FIFO debt)
+    // Add approved DEBT_DEDUCTION return vouchers into partner credit pool (reduces FIFO debt)
     (returnVouchers || []).forEach((r: any) => {
+      if (r.handling_method && r.handling_method !== 'Trừ công nợ') return;
       const linkedOrder = orderByIdMap.get(r.related_order_id) as any;
       if (!linkedOrder?.customer_id) return;
       const net = getReturnNetTotal(r);
@@ -250,9 +262,13 @@ export const DebtWarning: React.FC = () => {
     });
 
     const warnings: DebtWarningItem[] = [];
+    const scopedEmployeeId = getScopedEmployeeFilter(currentUser, 'debt');
 
     // Process each partner ONCE in O(1) per lookup
     partners.forEach(partner => {
+      if (scopedEmployeeId !== undefined && String((partner as any).assigned_user_id) !== String(scopedEmployeeId)) {
+        return;
+      }
       let dueDays = Number(partner.payment_due_days) || 0;
       if (dueDays <= 0 && partner.payment_term) {
         const parsed = parseInt(String(partner.payment_term).replace(/\D/g, ''), 10);
@@ -382,7 +398,7 @@ export const DebtWarning: React.FC = () => {
     });
 
     return warnings.sort((a, b) => b.maxDaysOverdue - a.maxDaysOverdue);
-  }, [partners, salesOrders, transactions]);
+  }, [partners, salesOrders, transactions, returnVouchers, currentUser]);
 
   // 2. Filter warnings list with strict Branch & Permission Control
   const filteredWarnings = useMemo(() => {
@@ -430,7 +446,7 @@ export const DebtWarning: React.FC = () => {
     }
 
     return list;
-  }, [debtWarningList, selectedFacilityId, selectedBranch, warningLevelFilter, amountRangeFilter, searchTerm]);
+  }, [debtWarningList, selectedFacilityId, selectedBranch, warningLevelFilter, amountRangeFilter, searchTerm, currentUser]);
 
   // Summary Metrics
   const summaryMetrics = useMemo(() => {
@@ -490,6 +506,10 @@ export const DebtWarning: React.FC = () => {
 
   // Save updated due days for partner
   const handleSavePartnerDueDays = async (partnerId: string) => {
+    if (!canEditDueDays) {
+      showNotification('Bạn không có quyền chỉnh sửa hạn công nợ.', 'error');
+      return;
+    }
     const newDays = editingDueDays[partnerId];
     if (newDays === undefined || newDays < 0) return;
 
@@ -511,8 +531,9 @@ export const DebtWarning: React.FC = () => {
   };
 
   // Export Excel
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     try {
+      const XLSX = await import('xlsx-js-style');
       const exportData = filteredWarnings.map((item, index) => ({
         'STT': index + 1,
         'Khách hàng': item.partnerName,
@@ -533,7 +554,7 @@ export const DebtWarning: React.FC = () => {
       const worksheet = XLSX.utils.json_to_sheet(exportData);
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, 'CanhBaoNo');
-      XLSX.writeFile(workbook, `Bao_Cao_Canh_Bao_No_${getTodayYYYYMMDD()}.xlsx`);
+      XLSX.writeFile(workbook, `${getFileNameWithPrefix(`Bao_Cao_Canh_Bao_No_${getTodayYYYYMMDD()}`)}.xlsx`);
       showNotification('Xuất file Excel thành công', 'success');
     } catch (err: any) {
       console.error('Export Excel failed:', err);
@@ -556,8 +577,30 @@ export const DebtWarning: React.FC = () => {
     }
   };
 
-  // Open Debt Notice Print Preview
-  const handlePrintDebtNotice = (item: DebtWarningItem) => {
+  // Open Debt Notice Print Preview (fetches order items on demand so printed lines are never blank)
+  const handlePrintDebtNotice = async (item: DebtWarningItem) => {
+    const orderIdsMissingItems = item.orders.filter(o => !o.items || o.items.length === 0).map(o => o.orderId);
+    const itemsByOrderId = new Map<string, any[]>();
+    if (orderIdsMissingItems.length > 0) {
+      try {
+        const fetchedItems = await fetchInChunks<any>(orderIdsMissingItems, async (chunkIds) => {
+          const { data: rows, error } = await supabase
+            .from('vgvina_sales_order_items')
+            .select('sales_order_id, quantity, price, product:product_id(name, sku, unit)')
+            .in('sales_order_id', chunkIds);
+          if (error) throw error;
+          return rows || [];
+        });
+        for (const row of fetchedItems) {
+          const list = itemsByOrderId.get(row.sales_order_id) || [];
+          list.push(row);
+          itemsByOrderId.set(row.sales_order_id, list);
+        }
+      } catch (err) {
+        console.error('Failed to load order items for debt notice print:', err);
+      }
+    }
+
     const noticeData = {
       debtType: 'RECEIVABLE',
       partner: {
@@ -571,12 +614,17 @@ export const DebtWarning: React.FC = () => {
         from: item.orders[0]?.orderDate || new Date().toISOString(),
         to: new Date().toISOString()
       },
-      transactions: item.orders.map(o => ({
-        order_date: o.orderDate,
-        code: o.code,
-        items: o.items.map(i => ({ product: { name: i.product?.name || (i as any).name || 'Hàng hóa' } })),
-        total_amount: o.remainingAmount
-      })),
+      transactions: item.orders.map(o => {
+        const resolvedItems = (o.items && o.items.length > 0) ? o.items : (itemsByOrderId.get(o.orderId) || []);
+        return {
+          order_date: o.orderDate,
+          code: o.code,
+          items: resolvedItems.length > 0
+            ? resolvedItems.map((i: any) => ({ product: { name: i.product?.name || i.name || 'Hàng hóa' } }))
+            : [{ product: { name: `Đơn hàng ${o.code}` } }],
+          total_amount: o.remainingAmount
+        };
+      }),
       summary: {
         total: item.totalOverdueAmount,
         paid: 0,
@@ -625,14 +673,16 @@ export const DebtWarning: React.FC = () => {
           >
             🚨 Danh sách Cảnh báo ({debtWarningList.length})
           </button>
-          <button
-            onClick={() => setActiveTab('SETTINGS')}
-            className={`px-4 py-2 text-sm font-semibold rounded-md transition-all ${
-              activeTab === 'SETTINGS' ? 'bg-white text-[#0066cc] shadow-sm' : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            ⚙️ Cấu hình Hạn Nợ ({partners.length})
-          </button>
+          {canEditDueDays && (
+            <button
+              onClick={() => setActiveTab('SETTINGS')}
+              className={`px-4 py-2 text-sm font-semibold rounded-md transition-all ${
+                activeTab === 'SETTINGS' ? 'bg-white text-[#0066cc] shadow-sm' : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              ⚙️ Cấu hình Hạn Nợ ({partners.length})
+            </button>
+          )}
         </div>
       </div>
 

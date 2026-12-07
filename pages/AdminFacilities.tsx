@@ -1,13 +1,21 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { facilityService, Facility } from '../src/services/facilityService';
-import { PlusIcon, EditIcon, DeleteIcon } from '../components/icons/Icons';
+import { PlusIcon, EditIcon, DeleteIcon, ChevronLeftIcon } from '../components/icons/Icons';
 import { useNotification } from '../contexts/NotificationContext';
+import { useBranch } from '../contexts/BranchContext';
+import { isAdminUser } from '../src/utils/rbac';
 
 const AdminFacilities: React.FC = () => {
     const [facilities, setFacilities] = useState<Facility[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const { showNotification } = useNotification();
+    const { currentUser, can } = useBranch();
+    const isAdmin = isAdminUser(currentUser);
+    const canCreateFacility = isAdmin || can('facilities', 'create');
+    const canEditFacility = isAdmin || can('facilities', 'edit');
+    const canDeleteFacility = isAdmin || can('facilities', 'delete');
 
     // Modal states
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -73,6 +81,7 @@ const AdminFacilities: React.FC = () => {
         try {
             await facilityService.createFacility(formData);
             await fetchData();
+            showNotification('Tạo chi nhánh thành công', 'success');
             setIsCreateModalOpen(false);
             resetForm();
         } catch (err) {
@@ -86,6 +95,7 @@ const AdminFacilities: React.FC = () => {
         try {
             await facilityService.updateFacility(selectedFacility.id, formData);
             await fetchData();
+            showNotification('Cập nhật chi nhánh thành công', 'success');
             setIsEditModalOpen(false);
             resetForm();
         } catch (err) {
@@ -99,6 +109,7 @@ const AdminFacilities: React.FC = () => {
         try {
             await facilityService.deleteFacility(selectedFacility.id);
             await fetchData();
+            showNotification('Đã xóa chi nhánh', 'success');
             setIsDeleteModalOpen(false);
             setSelectedFacility(null);
         } catch (err: any) {
@@ -143,19 +154,26 @@ const AdminFacilities: React.FC = () => {
     }
 
     return (
-        <div className="p-6">
-            <div className="flex justify-between items-center mb-6">
-                <div>
-                    <h1 className="text-2xl font-bold text-gray-900">Quản Lý Chi Nhánh</h1>
-                    <p className="text-gray-600 mt-1">Tạo và quản lý các chi nhánh/khu vực</p>
+        <div className="p-4 sm:p-6">
+            <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
+                <div className="flex items-start gap-2">
+                    <Link to="/admin" className="p-2 rounded-md hover:bg-gray-100 mt-0.5" title="Quay lại Quản trị">
+                        <ChevronLeftIcon />
+                    </Link>
+                    <div>
+                        <h1 className="text-xl sm:text-2xl font-bold text-gray-900">Quản Lý Chi Nhánh</h1>
+                        <p className="text-sm sm:text-base text-gray-600 mt-1">Tạo và quản lý các chi nhánh/khu vực</p>
+                    </div>
                 </div>
-                <button
-                    onClick={() => setIsCreateModalOpen(true)}
-                    className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700"
-                >
-                    <PlusIcon />
-                    Tạo Chi Nhánh Mới
-                </button>
+                {canCreateFacility && (
+                    <button
+                        onClick={() => setIsCreateModalOpen(true)}
+                        className="w-full sm:w-auto flex items-center justify-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700"
+                    >
+                        <PlusIcon />
+                        Tạo Chi Nhánh Mới
+                    </button>
+                )}
             </div>
 
             {/* Facilities Grid */}
@@ -165,20 +183,24 @@ const AdminFacilities: React.FC = () => {
                         <div className="flex justify-between items-start mb-3">
                             <h3 className="text-lg font-bold text-gray-900">{facility.name}</h3>
                             <div className="flex gap-2">
-                                <button
-                                    onClick={() => openEditModal(facility)}
-                                    className="text-blue-600 hover:text-blue-800 p-1"
-                                    title="Sửa"
-                                >
-                                    <EditIcon className="w-4 h-4" />
-                                </button>
-                                <button
-                                    onClick={() => openDeleteModal(facility)}
-                                    className="text-red-600 hover:text-red-800 p-1"
-                                    title="Xóa"
-                                >
-                                    <DeleteIcon className="w-4 h-4" />
-                                </button>
+                                {canEditFacility && (
+                                    <button
+                                        onClick={() => openEditModal(facility)}
+                                        className="text-blue-600 hover:text-blue-800 p-1"
+                                        title="Sửa"
+                                    >
+                                        <EditIcon className="w-4 h-4" />
+                                    </button>
+                                )}
+                                {canDeleteFacility && (
+                                    <button
+                                        onClick={() => openDeleteModal(facility)}
+                                        className="text-red-600 hover:text-red-800 p-1"
+                                        title="Xóa"
+                                    >
+                                        <DeleteIcon className="w-4 h-4" />
+                                    </button>
+                                )}
                             </div>
                         </div>
 

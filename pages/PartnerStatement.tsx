@@ -20,14 +20,16 @@ import { debtService } from '../src/services/debtService';
 import { SalesOrderDetailModal } from './SalesOrders';
 import { IncomeExpenseDetailModal } from './IncomeExpense';
 import VoucherModal from '../components/modals/VoucherModal';
+import EditTransactionModal from '../components/modals/EditTransactionModal';
 import GlobalConfirmationModal from '../components/modals/ConfirmationModal';
+import { resolveScopedFacilityId } from '../src/utils/rbac';
 
 type OrderType = SalesOrder | PurchaseOrder;
 
 
 const PartnerStatement: React.FC = () => {
     const location = useLocation();
-    const { selectedFacilityId, selectedBranch, currentUser } = useBranch();
+    const { selectedFacilityId, selectedBranch, currentUser, can } = useBranch();
     const { showNotification } = useNotification();
     const searchParams = new URLSearchParams(location.search);
     const initialPartnerId = searchParams.get('partnerId') || '';
@@ -56,6 +58,7 @@ const PartnerStatement: React.FC = () => {
 
     const [salesModalItem, setSalesModalItem] = useState<OrderType | null>(null);
     const [txnModalItem, setTxnModalItem] = useState<FinancialTransaction | null>(null);
+    const [transactionToEdit, setTransactionToEdit] = useState<FinancialTransaction | null>(null);
 
     const [dateRange, setDateRange] = useState<{ from?: string; to?: string }>({});
     const [itemToDelete, setItemToDelete] = useState<any | null>(null);
@@ -189,7 +192,8 @@ const PartnerStatement: React.FC = () => {
 
     const fetchPartners = async () => {
         try {
-            const data = await partnerService.getPartners(undefined, selectedFacilityId || undefined);
+            const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
+            const data = await partnerService.getPartners(undefined, scopedFacility);
             setPartners(data);
         } catch (error) {
             console.error("Failed to fetch partners", error);
@@ -199,7 +203,8 @@ const PartnerStatement: React.FC = () => {
     const fetchStatement = async () => {
         try {
             setLoading(true);
-            const data = await partnerService.getPartnerStatement(selectedPartnerId, dateRange.from, dateRange.to, selectedFacilityId || undefined);
+            const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
+            const data = await partnerService.getPartnerStatement(selectedPartnerId, dateRange.from, dateRange.to, scopedFacility);
             setActivities(data);
         } catch (error) {
             console.error("Failed to fetch statement", error);
@@ -316,18 +321,26 @@ const PartnerStatement: React.FC = () => {
         }
     };
 
-    const handleExport = () => {
+    const handleExport = async () => {
         const partnerName = partners.find(p => p.id === selectedPartnerId)?.name || 'DoiTac';
-        const exportData = displayActivities.map(a => ({
+        const term = searchTerm.toLowerCase();
+        const chronologicalToExport = term
+            ? activitiesWithBalance.filter((a: any) =>
+                (a.description || '').toLowerCase().includes(term) ||
+                (a.code || '').toLowerCase().includes(term)
+            )
+            : activitiesWithBalance;
+        const exportData = chronologicalToExport.map((a: any) => ({
             'Ngày': formatDate(a.date),
             'Mã': a.code,
             'Mô tả': a.description,
             'Tăng': a.increase,
             'Giảm': a.decrease,
             'Dư': a.balance,
-            'Ghi chú': a.notes || ''
+            'Ghi chú': a.notes || '',
+            isOpening: a.isOpening || a.type === 'OPENING_BALANCE'
         }));
-        excelUtils.exportPartnerStatementStyled(exportData, `SoChiTietCongNo_${partnerName}`, partnerName, selectedBranch || 'Tất cả');
+        await excelUtils.exportPartnerStatementStyled(exportData, `SoChiTietCongNo_${partnerName}`, partnerName, selectedBranch || 'Tất cả');
     };
 
     const timeOptions = ['Hôm nay', 'Hôm qua', 'Tuần này', 'Tháng này', 'Năm nay', 'All time', 'Tùy chọn'];
@@ -338,7 +351,7 @@ const PartnerStatement: React.FC = () => {
 
             <div className="p-4 md:p-6 space-y-4">
                 <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-100 flex flex-wrap gap-4 items-end">
-                    <div className="flex-1 min-w-[300px]">
+                    <div className="flex-1 min-w-0 w-full sm:min-w-[280px]">
                         <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-2">
                             <DoiTacIcon className="w-4 h-4 text-[#0066cc]" /> Chọn Đối tác
                         </label>
@@ -382,9 +395,9 @@ const PartnerStatement: React.FC = () => {
                             onSearch={setSearchTerm}
                             searchPlaceholder="Tìm theo mã hoặc mô tả..."
                             primaryActions={[
-                                { label: 'Thanh toán', icon: <ThuChiIcon />, onClick: () => setIsPaymentModalOpen(true) },
-                                { label: 'Đồng bộ công nợ', icon: <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>, onClick: handleReconcileDebt, variant: 'secondary' },
-                                { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExport, variant: 'secondary' },
+                                ...((can('finance', 'create') || can('debt', 'create')) ? [{ label: 'Thanh toán', icon: <ThuChiIcon />, onClick: () => setIsPaymentModalOpen(true) }] : []),
+                                ...(can('debt', 'edit') ? [{ label: 'Đồng bộ công nợ', icon: <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>, onClick: handleReconcileDebt, variant: 'secondary' as const }] : []),
+                                { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExport, variant: 'secondary' as const },
                             ]}
                             columns={[]}
                             visibleColumns={[]}
@@ -479,7 +492,10 @@ const PartnerStatement: React.FC = () => {
             <SalesOrderDetailModal
                 item={salesModalItem}
                 onClose={() => setSalesModalItem(null)}
-                onEditClick={() => { setSalesModalItem(null); /* Handle edit navigation or state later */ }}
+                onEditClick={(item) => {
+                    setSalesModalItem(null);
+                    handleOpenVoucherModal('customer_name' in item ? 'delivery-note' : 'purchase-order', item);
+                }}
                 onDeleteClick={handleDeleteOrder}
                 onReturnClick={(order) => {
                     setSalesModalItem(null);
@@ -490,8 +506,27 @@ const PartnerStatement: React.FC = () => {
             <IncomeExpenseDetailModal
                 item={txnModalItem}
                 onClose={() => setTxnModalItem(null)}
-                onEditClick={() => { setTxnModalItem(null); /* Handle edit later */ }}
+                onEditClick={(item) => {
+                    setTxnModalItem(null);
+                    setTransactionToEdit(item);
+                }}
                 onDeleteClick={handleDeleteTransaction}
+            />
+
+            <EditTransactionModal
+                isOpen={!!transactionToEdit}
+                onClose={() => setTransactionToEdit(null)}
+                onSave={async (updated) => {
+                    try {
+                        await transactionService.updateTransaction(updated.id, updated);
+                        showNotification(`Đã cập nhật giao dịch ${updated.code}`, 'success');
+                        setTransactionToEdit(null);
+                        fetchStatement();
+                    } catch (err: any) {
+                        showNotification('Lỗi khi lưu giao dịch: ' + (err?.message || 'Không xác định'), 'error');
+                    }
+                }}
+                transaction={transactionToEdit}
             />
 
             <GlobalConfirmationModal

@@ -11,7 +11,8 @@ import { supabase } from '../src/supabaseClient';
 import { userService } from '../src/services/userService';
 import { fetchAllRows } from '../src/utils/supabasePagination';
 import { getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
+import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 
 const allColumns = [
   { key: 'name', label: 'Khách hàng' },
@@ -113,7 +114,7 @@ const DebtAgingReport: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSaleId, setSelectedSaleId] = useState('');
   const [activeTab, setActiveTab] = useState<'CUSTOMER' | 'SALE'>('CUSTOMER');
-  const [timeFilter, setTimeFilter] = useState<{ filter: string; dates?: { from: Date; to: Date } }>({ filter: 'Tháng này' });
+  const [timeFilter, setTimeFilter] = useState<{ filter: string; dates?: { from: Date; to: Date } }>({ filter: 'All time' });
   
   // Phân trang
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
@@ -135,17 +136,8 @@ const DebtAgingReport: React.FC = () => {
     try {
       setLoading(true);
 
-      // 1. Tìm ID các tài khoản ghi nợ ảo (TK KN, TK Nợ NCC) để loại trừ
-      const { data: accounts } = await supabase
-        .from('vgvina_accounts')
-        .select('id, name');
-
-      const debtAccountIds = (accounts || [])
-        .filter(a => a.name === 'TK KN' || a.name === 'TK Nợ NCC')
-        .map(a => a.id);
-
-      // 2. Query đơn hàng bán COMPLETED/DELIVERED (có phân trang fetchAllRows)
-      const currentFacilityId = selectedFacilityId || undefined;
+      // 1. Query đơn hàng bán COMPLETED/DELIVERED (có phân trang fetchAllRows & cô lập chi nhánh)
+      const currentFacilityId = resolveScopedFacilityId(selectedFacilityId, currentUser);
       const ordersData = await fetchAllRows<any>((from, to) => {
         let ordersQuery = supabase
           .from('vgvina_sales_orders')
@@ -178,22 +170,17 @@ const DebtAgingReport: React.FC = () => {
         return ordersQuery;
       });
 
-      // 3. Query các phiếu thu tiền mặt/chuyển khoản thực tế (INCOME, loại trừ TK KN / TK Nợ NCC)
-      // Không lọc cứng facility_id ở bước lấy tiền thu để không bỏ sót thanh toán về tài khoản chung (facility_id IS NULL)
-      const txnsData = await fetchAllRows<any>((from, to) => {
-        let txnQuery = supabase
+      // 2. Query các giao dịch thực thu/hoàn tiền của khách hàng (INCOME trừ nợ, EXPENSE hoàn tiền tăng lại nợ; lọc chứng từ ảo bằng JS tránh bẫy NULL NOT IN của SQL)
+      const txnsData = await fetchAllRows<any>((from, to) =>
+        supabase
           .from('vgvina_financial_transactions')
-          .select('id, partner_id, amount, transaction_date, facility_id')
-          .eq('type', 'INCOME')
+          .select('id, code, type, partner_id, amount, transaction_date, facility_id, account:account_id(name)')
+          .in('type', ['INCOME', 'EXPENSE'])
+          .not('partner_id', 'is', null)
           .order('transaction_date', { ascending: true })
           .order('id', { ascending: true })
-          .range(from, to);
-
-        if (debtAccountIds.length > 0) {
-          txnQuery = txnQuery.not('account_id', 'in', `(${debtAccountIds.join(',')})`);
-        }
-        return txnQuery;
-      });
+          .range(from, to)
+      );
 
       // 4. Query các phiếu trả hàng khách hàng (chỉ trừ công nợ khi handling_method === 'Trừ công nợ')
       const returnsData = await fetchAllRows<any>((from, to) =>
@@ -214,8 +201,12 @@ const DebtAgingReport: React.FC = () => {
       const creditByPartner: Record<string, number> = {};
       (txnsData || []).forEach(t => {
         if (!t.partner_id) return;
+        const accName = Array.isArray(t.account) ? t.account[0]?.name : t.account?.name;
+        if (isVirtualDebtTransaction({ code: t.code, account_name: accName })) return;
         if (currentFacilityId && t.facility_id && t.facility_id !== currentFacilityId) return;
-        creditByPartner[t.partner_id] = (creditByPartner[t.partner_id] || 0) + (Number(t.amount) || 0);
+        const amt = Number(t.amount) || 0;
+        const delta = t.type === 'INCOME' ? amt : -amt;
+        creditByPartner[t.partner_id] = (creditByPartner[t.partner_id] || 0) + delta;
       });
 
       const salesOrderMap = new Map((ordersData || []).map(s => [s.id, s]));
@@ -310,17 +301,26 @@ const DebtAgingReport: React.FC = () => {
     return salesOrders.filter(order => isDateInFilterRange(order.order_date, range));
   }, [salesOrders, timeFilter]);
 
-  // Tính toán và cấu trúc lại dữ liệu nợ theo Khách hàng
+  // Tính toán và cấu trúc lại dữ liệu nợ + phân nhóm tuổi nợ theo Khách hàng
   const customerDebts = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const scopedEmployeeId = getScopedEmployeeFilter(currentUser, 'debt');
+
     const partnersMap: Record<string, {
       id: string;
       name: string;
       assigned_user_id: string;
       sale_name: string;
       facility_name: string;
+      paymentTermLabel: string;
       totalAmount: number;
       amountPaid: number;
       remainingDebt: number;
+      inTerm: number;
+      overdue1to7: number;
+      overdue8to30: number;
+      overdueOver30: number;
       orderCount: number;
       orders: OrderDebtDetail[];
     }> = {};
@@ -329,11 +329,8 @@ const DebtAgingReport: React.FC = () => {
       const customer = order.customer;
       if (!customer) return;
 
-      // Nếu không phải quản lý/admin, chỉ xem khách hàng được gán cho chính Sale đó
-      if (!isManager && currentUser) {
-        if (String(customer.assigned_user_id) !== String(currentUser.id)) {
-          return;
-        }
+      if (scopedEmployeeId !== undefined && String(customer.assigned_user_id) !== String(scopedEmployeeId)) {
+        return;
       }
 
       const customerId = customer.id;
@@ -342,6 +339,17 @@ const DebtAgingReport: React.FC = () => {
       const remainingDebt = Number(order.calculated_remaining) || 0;
 
       if (remainingDebt <= 0) return;
+
+      let dueDays = Number(customer.payment_due_days) || 0;
+      if (dueDays <= 0 && customer.payment_term) {
+        const parsed = parseInt(String(customer.payment_term).replace(/\D/g, ''), 10);
+        if (!isNaN(parsed) && parsed > 0) dueDays = parsed;
+      }
+      const orderDate = new Date(order.order_date);
+      orderDate.setHours(0, 0, 0, 0);
+      const dueDate = new Date(orderDate);
+      dueDate.setDate(dueDate.getDate() + dueDays);
+      const daysOverdue = Math.floor((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
 
       // Tìm tên Sale phụ trách
       const saleUser = users.find(u => String(u.id) === String(customer.assigned_user_id));
@@ -363,9 +371,14 @@ const DebtAgingReport: React.FC = () => {
           assigned_user_id: customer.assigned_user_id ? String(customer.assigned_user_id) : '',
           sale_name: saleName,
           facility_name: order.vgvina_facilities?.name || 'Chưa gán',
+          paymentTermLabel: dueDays > 0 ? `${dueDays} ngày` : (customer.payment_term || 'Thanh toán ngay'),
           totalAmount: 0,
           amountPaid: 0,
           remainingDebt: 0,
+          inTerm: 0,
+          overdue1to7: 0,
+          overdue8to30: 0,
+          overdueOver30: 0,
           orderCount: 0,
           orders: []
         };
@@ -375,12 +388,21 @@ const DebtAgingReport: React.FC = () => {
       item.totalAmount += totalAmount;
       item.amountPaid += amountPaid;
       item.remainingDebt += remainingDebt;
+      if (daysOverdue <= 0) {
+        item.inTerm += remainingDebt;
+      } else if (daysOverdue <= 7) {
+        item.overdue1to7 += remainingDebt;
+      } else if (daysOverdue <= 30) {
+        item.overdue8to30 += remainingDebt;
+      } else {
+        item.overdueOver30 += remainingDebt;
+      }
       item.orderCount += 1;
       item.orders.push(orderDebt);
     });
 
     return Object.values(partnersMap);
-  }, [filteredByTimeSalesOrders, users, isManager, currentUser]);
+  }, [filteredByTimeSalesOrders, users, currentUser]);
 
   // Bộ lọc dữ liệu Khách hàng
   const filteredCustomerDebts = useMemo(() => {
@@ -419,6 +441,10 @@ const DebtAgingReport: React.FC = () => {
       totalAmount: number;
       amountPaid: number;
       remainingDebt: number;
+      inTerm: number;
+      overdue1to7: number;
+      overdue8to30: number;
+      overdueOver30: number;
       customerCount: number;
       orderCount: number;
     }> = {};
@@ -431,6 +457,10 @@ const DebtAgingReport: React.FC = () => {
           totalAmount: 0,
           amountPaid: 0,
           remainingDebt: 0,
+          inTerm: 0,
+          overdue1to7: 0,
+          overdue8to30: 0,
+          overdueOver30: 0,
           customerCount: 0,
           orderCount: 0,
         };
@@ -440,6 +470,10 @@ const DebtAgingReport: React.FC = () => {
       item.totalAmount += cust.totalAmount;
       item.amountPaid += cust.amountPaid;
       item.remainingDebt += cust.remainingDebt;
+      item.inTerm += cust.inTerm;
+      item.overdue1to7 += cust.overdue1to7;
+      item.overdue8to30 += cust.overdue8to30;
+      item.overdueOver30 += cust.overdueOver30;
       item.customerCount += 1;
       item.orderCount += cust.orderCount;
     });
@@ -481,15 +515,20 @@ const DebtAgingReport: React.FC = () => {
     setSortConfig({ key, direction });
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     const exportCustData = filteredCustomerDebts.map((item, index) => ({
       'STT': index + 1,
       'Mã khách hàng': item.id.substring(0, 8).toUpperCase(),
       'Tên khách hàng': item.name,
       'Sale phụ trách': item.sale_name,
+      'Kỳ hạn thanh toán': item.paymentTermLabel,
+      'Tổng nợ': item.remainingDebt,
+      'Trong hạn': item.inTerm,
+      'Quá hạn 1-7 ngày': item.overdue1to7,
+      'Quá hạn 8-30 ngày': item.overdue8to30,
+      'Quá hạn >30 ngày': item.overdueOver30,
       'Tổng tiền đơn': item.totalAmount,
       'Đã thanh toán': item.amountPaid,
-      'Còn nợ': item.remainingDebt,
       'Số đơn nợ': item.orderCount,
       'Chi nhánh': item.facility_name
     }));
@@ -499,12 +538,14 @@ const DebtAgingReport: React.FC = () => {
       'Nhân viên Sale': item.sale_name,
       'Số khách hàng nợ': item.customerCount,
       'Số đơn nợ': item.orderCount,
-      'Tổng tiền đơn': item.totalAmount,
-      'Đã thanh toán': item.amountPaid,
-      'Còn nợ': item.remainingDebt
+      'Tổng nợ quản lý': item.remainingDebt,
+      'Trong hạn': item.inTerm,
+      'Quá hạn 1-7 ngày': item.overdue1to7,
+      'Quá hạn 8-30 ngày': item.overdue8to30,
+      'Quá hạn >30 ngày': item.overdueOver30,
     }));
 
-    excelUtils.exportDebtAgingReport(
+    await excelUtils.exportDebtAgingReport(
       exportCustData, 
       exportSaleData, 
       `BaoCaoCongNo_${getTodayYYYYMMDD()}`,
@@ -524,7 +565,7 @@ const DebtAgingReport: React.FC = () => {
         onTimeFilterChange={handleTimeFilterChange}
         pageTitle="Báo cáo công nợ"
         backPath="/bao-cao"
-        initialFilter="Tháng này"
+        initialFilter="All time"
       />
 
       {/* Summary Cards */}

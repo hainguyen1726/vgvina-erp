@@ -9,7 +9,7 @@ import { Page, Partner, PartnerType } from '../types';
 import { partnerService } from '../src/services/partnerService';
 import { excelUtils } from '../src/utils/excelUtils';
 import { DoiTacIcon, PlusIcon, ExportIcon, EditIcon, DeleteIcon, ArrowUpIcon, ChevronDownIcon, ArrowsUpDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, resolveScopedFacilityId } from '../src/utils/rbac';
 import { useBranch } from '../contexts/BranchContext';
 import { supabase } from '../src/supabaseClient';
 import { userService } from '../src/services/userService';
@@ -20,13 +20,16 @@ import { useNotification } from '../contexts/NotificationContext';
 import ConfirmationModal from '../components/modals/ConfirmationModal';
 
 // Modal Component for Partner Details
-const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, onTransferClick, transferHistory }: { 
+const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, onTransferClick, transferHistory, canEdit, canDelete, canViewDebt }: { 
   item: Partner | null, 
   onClose: () => void, 
   onEditClick: (item: Partner) => void, 
   onDeleteClick: (item: Partner) => void,
   onTransferClick: (item: Partner) => void,
-  transferHistory: any[]
+  transferHistory: any[],
+  canEdit: boolean,
+  canDelete: boolean,
+  canViewDebt: boolean
 }) => {
   React.useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -133,21 +136,29 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, onTransferClic
             <ExportIcon className="w-4 h-4" />
             <span className="hidden sm:inline">Xuất file</span>
           </button>
-          <button onClick={() => onTransferClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-orange-50 text-orange-700 border border-orange-200 rounded-lg hover:bg-orange-100">
-            🔄 Bàn giao Sale
-          </button>
-          <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50">
-            <EditIcon className="w-4 h-4" /> Sửa
-          </button>
-          <button
-            onClick={() => { onClose(); navigate(`/bao-cao/so-chi-tiet-cong-no?partnerId=${item.id}`); }}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-blue-50 text-blue-700 border border-blue-200 rounded-md hover:bg-blue-100"
-          >
-            <DoiTacIcon className="w-4 h-4" /> Xem sổ chi tiết
-          </button>
-          <button onClick={() => onDeleteClick(item)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-red-50 text-red-700 border border-red-200 rounded-md hover:bg-red-100">
-            <DeleteIcon className="w-4 h-4" /> Xóa
-          </button>
+          {canEdit && (
+            <button onClick={() => onTransferClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-orange-50 text-orange-700 border border-orange-200 rounded-lg hover:bg-orange-100">
+              🔄 Bàn giao Sale
+            </button>
+          )}
+          {canEdit && (
+            <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50">
+              <EditIcon className="w-4 h-4" /> Sửa
+            </button>
+          )}
+          {canViewDebt && (
+            <button
+              onClick={() => { onClose(); navigate(`/bao-cao/so-chi-tiet-cong-no?partnerId=${item.id}`); }}
+              className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-blue-50 text-blue-700 border border-blue-200 rounded-md hover:bg-blue-100"
+            >
+              <DoiTacIcon className="w-4 h-4" /> Xem sổ chi tiết
+            </button>
+          )}
+          {canDelete && (
+            <button onClick={() => onDeleteClick(item)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-red-50 text-red-700 border border-red-200 rounded-md hover:bg-red-100">
+              <DeleteIcon className="w-4 h-4" /> Xóa
+            </button>
+          )}
           <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300">Đóng</button>
         </div>
       </div>
@@ -283,7 +294,11 @@ const Partners: React.FC = () => {
   const [transferHistory, setTransferHistory] = useState<any[]>([]);
   const [partnerToTransfer, setPartnerToTransfer] = useState<Partner | null>(null);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
-  const { selectedFacilityId, selectedBranch, currentUser } = useBranch();
+  const { selectedFacilityId, selectedBranch, currentUser, can } = useBranch();
+  const canCreatePartner = can('partners', 'create');
+  const canEditPartner = can('partners', 'edit');
+  const canDeletePartner = can('partners', 'delete');
+  const canViewDebt = can('debt', 'view');
   const { showNotification } = useNotification();
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -350,10 +365,7 @@ const Partners: React.FC = () => {
   const fetchPartners = async () => {
     try {
       setLoading(true);
-      // If user is not manager/admin and selectedFacilityId is null, they should see nothing (isolation)
-      const facilityFilter = selectedFacilityId === null
-        ? (isManagerUser(currentUser) ? undefined : '00000000-0000-0000-0000-000000000000')
-        : selectedFacilityId;
+      const facilityFilter = resolveScopedFacilityId(selectedFacilityId, currentUser);
 
       const data = await partnerService.getPartners(
         undefined,
@@ -372,8 +384,8 @@ const Partners: React.FC = () => {
     excelUtils.exportTemplate(['Tên đối tác', 'Loại', 'SĐT', 'Email', 'Địa chỉ', 'Mã số thuế'], 'Mau_DoiTac');
   };
 
-  const handleExportExcel = () => {
-    const exportData = partners.map(p => ({
+  const handleExportExcel = async () => {
+    const exportData = sortedPartners.map(p => ({
       'Tên đối tác': p.name,
       'Loại': p.type === PartnerType.CUSTOMER ? 'Khách hàng' : 'Nhà cung cấp',
       'SĐT': p.phone,
@@ -384,9 +396,9 @@ const Partners: React.FC = () => {
       'Công nợ tổng': p.totalBalance || 0,
       'Số NV': p.assigned_user_ids?.length || 0,
       'Số Chi nhánh': p.facility_ids?.length || 0,
-      type: p.type // for coloring properly
+      type: p.type
     }));
-    excelUtils.exportPartnersStyled(exportData, 'DanhSachDoiTac', selectedBranch || 'Tất cả');
+    await excelUtils.exportPartnersStyled(exportData, 'DanhSachDoiTac', selectedBranch || 'Tất cả');
   };
 
   const handleImportClick = () => {
@@ -743,15 +755,45 @@ const Partners: React.FC = () => {
         </div>
       </div>
 
+      {/* Mobile Action Bar */}
+      <div className="md:hidden flex flex-wrap items-center justify-between gap-2 mb-3">
+        <button
+          onClick={() => handleFilterClick('ALL')}
+          className={`px-3 py-2 text-xs font-medium rounded-md border ${activeFilter === 'ALL' ? 'bg-[#0066cc] text-white border-[#0066cc]' : 'bg-white text-gray-700 border-gray-300'}`}
+        >
+          Tất cả ({totalCount})
+        </button>
+        <div className="flex items-center gap-2 ml-auto">
+          <button
+            onClick={handleExportExcel}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-green-600 text-white rounded-md hover:bg-green-700"
+          >
+            <ExportIcon className="w-4 h-4" /> Xuất file
+          </button>
+          {canCreatePartner && (
+            <button
+              onClick={() => setIsAddModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0066cc] text-white rounded-md hover:bg-[#0052a3]"
+            >
+              <PlusIcon className="w-4 h-4" /> Thêm đối tác
+            </button>
+          )}
+        </div>
+      </div>
+
       <div className="hidden md:block">
         <TableActions
           onSearch={setSearchTerm}
           searchPlaceholder="Tìm theo tên, SĐT, email..."
           primaryActions={[
-            { label: 'Tải mẫu', icon: <ExportIcon />, onClick: handleDownloadTemplate, variant: 'secondary' },
-            { label: 'Import', icon: <PlusIcon />, onClick: handleImportClick, variant: 'secondary' },
-            { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportExcel, variant: 'secondary' },
-            { label: 'Thêm đối tác', icon: <PlusIcon />, onClick: () => setIsAddModalOpen(true) },
+            ...(canCreatePartner ? [
+              { label: 'Tải mẫu', icon: <ExportIcon />, onClick: handleDownloadTemplate, variant: 'secondary' as const },
+              { label: 'Import', icon: <PlusIcon />, onClick: handleImportClick, variant: 'secondary' as const },
+            ] : []),
+            { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportExcel, variant: 'secondary' as const },
+            ...(canCreatePartner ? [
+              { label: 'Thêm đối tác', icon: <PlusIcon />, onClick: () => setIsAddModalOpen(true) },
+            ] : []),
           ]}
           columns={allColumns}
           visibleColumns={visibleColumns}
@@ -879,6 +921,9 @@ const Partners: React.FC = () => {
         onDeleteClick={handleDeleteClick} 
         onTransferClick={(item) => { setPartnerToTransfer(item); setIsTransferModalOpen(true); }}
         transferHistory={transferHistory}
+        canEdit={canEditPartner}
+        canDelete={canDeletePartner}
+        canViewDebt={canViewDebt}
       />
       <TransferPartnerModal 
         isOpen={isTransferModalOpen} 

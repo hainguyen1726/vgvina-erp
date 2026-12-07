@@ -7,14 +7,14 @@ const Notification: React.FC = () => {
     if (notifications.length === 0) return null;
 
     return (
-        <div className="fixed top-6 right-6 z-[9999] flex flex-col gap-3 pointer-events-none">
+        <div className="fixed top-4 left-4 right-4 sm:left-auto sm:top-6 sm:right-6 z-[9999] flex flex-col items-end gap-3 pointer-events-none">
             {notifications.map((n) => (
                 <div
                     key={n.id}
                     className={`
             pointer-events-auto
             flex items-center gap-3 px-4 py-3 rounded-xl shadow-2xl border
-            min-w-[300px] max-w-md animate-slide-in-right transition-all
+            w-full sm:w-auto sm:min-w-[300px] max-w-md animate-slide-in-right transition-all
             ${n.type === 'success' ? 'bg-white border-green-100 text-green-800' : ''}
             ${n.type === 'error' ? 'bg-white border-red-100 text-red-800' : ''}
             ${n.type === 'info' ? 'bg-white border-blue-100 text-blue-800' : ''}

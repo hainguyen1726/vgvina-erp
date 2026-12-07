@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
-import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
-import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { formatDate, formatDateTime, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
+import { isManagerUser, getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
+import { excelUtils } from '../src/utils/excelUtils';
 import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import { isHkdSite } from '../src/utils/tenant';
 import FilterBar from '../components/ui/FilterBar';
@@ -200,14 +201,15 @@ const ReportIncomeExpenseCategory: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, [currentUser?.id]);
+  }, [currentUser?.id, selectedFacilityId]);
 
   const fetchData = async () => {
     try {
       setLoading(true);
       const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'finance');
+      const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
       const [transactionsData, accountsData] = await Promise.all([
-        transactionService.getTransactions('All', undefined, undefined, employeeIdFilter),
+        transactionService.getTransactions('All', undefined, scopedFacility, employeeIdFilter),
         accountService.getAccounts()
       ]);
       // Exclude virtual debt accounts so credit sales aren't double-counted in cashflow report
@@ -406,6 +408,43 @@ const ReportIncomeExpenseCategory: React.FC = () => {
     setTransactionToEdit(null);
   };
 
+  const handleExportSummary = async () => {
+    if (categoryData.length === 0) {
+      showNotification('Không có dữ liệu để xuất Excel.', 'warning');
+      return;
+    }
+    const rows = categoryData.map((c, idx) => ({
+      'STT': idx + 1,
+      'Hạng mục': c.name,
+      'Tổng Thu': c.income,
+      'Tổng Chi': c.expense,
+      'Chênh lệch (Thu - Chi)': c.net,
+    }));
+    await excelUtils.exportToExcel(rows, `ThuChiTheoHangMuc_${getTodayYYYYMMDD()}`, 'TheoHangMuc');
+    showNotification('Đã xuất báo cáo thu chi theo hạng mục ra Excel.', 'success');
+  };
+
+  const handleExportCategoryDetail = async () => {
+    if (!selectedCategory || sortedTransactions.length === 0) {
+      showNotification('Không có giao dịch để xuất Excel.', 'warning');
+      return;
+    }
+    const rows = sortedTransactions.map(t => ({
+      'Mã phiếu': t.code,
+      'Thời gian': formatDateTime(t.transaction_date),
+      'Loại': t.type === TransactionType.INCOME ? 'Thu' : 'Chi',
+      'Mô tả': t.description || '',
+      'Người nộp/nhận': t.partner_name || '',
+      'Chi nhánh': t.facility_name || '',
+      'Tài khoản': t.account_name || '',
+      'Nhân viên': (t.employee_names || []).join(', '),
+      'Danh mục': t.category || selectedCategory.name,
+      'Giá trị': t.type === TransactionType.INCOME ? t.amount : -t.amount,
+    }));
+    await excelUtils.exportFinancialTransactionsStyled(rows, `ChiTietHangMuc_${selectedCategory.name}_${getTodayYYYYMMDD()}`, selectedBranch || 'Tất cả');
+    showNotification(`Đã xuất chi tiết hạng mục "${selectedCategory.name}" ra Excel.`, 'success');
+  };
+
   const renderCell = (transaction: TransactionWithAccount, columnKey: string) => {
     switch (columnKey) {
       case 'transaction_date': return formatDate(transaction.transaction_date);
@@ -479,7 +518,7 @@ const ReportIncomeExpenseCategory: React.FC = () => {
         <TableActions
           onSearch={setSearchTerm}
           searchPlaceholder="Tìm theo mô tả, đối tượng..."
-          primaryActions={[{ label: 'Xuất file', icon: <ExportIcon />, onClick: () => { }, variant: 'secondary' },]}
+          primaryActions={[{ label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportCategoryDetail, variant: 'secondary' },]}
           filterActions={timeFilterComponent}
           columns={detailColumns}
           visibleColumns={visibleDetailColumns}
@@ -572,8 +611,8 @@ const ReportIncomeExpenseCategory: React.FC = () => {
                   <p className="font-semibold text-gray-800 leading-tight">{t.description}</p>
                   <p className="text-xs text-gray-500 mt-0.5">{t.partner_name || 'Giao dịch nội bộ'}</p>
                 </div>
-                <p className={`font-bold whitespace-nowrap text-red-600`}>
-                  - {t.amount.toLocaleString('vi-VN')}
+                <p className={`font-bold whitespace-nowrap ${t.type === TransactionType.INCOME ? 'text-green-600' : 'text-red-600'}`}>
+                  {t.type === TransactionType.INCOME ? '+' : '-'} {t.amount.toLocaleString('vi-VN')}
                 </p>
               </div>
               <div className="flex justify-between items-center mt-1">
@@ -610,6 +649,15 @@ const ReportIncomeExpenseCategory: React.FC = () => {
         initialFilter={selectedTimeFilter}
       />
       <div className="bg-white p-6 rounded-lg shadow-sm mt-4">
+        <div className="flex justify-end mb-4">
+          <button
+            onClick={handleExportSummary}
+            className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-white bg-green-600 border-transparent rounded-md shadow-sm hover:bg-green-700"
+          >
+            <ExportIcon />
+            <span>Xuất file</span>
+          </button>
+        </div>
         {/* Summary row */}
         <div className="grid grid-cols-3 gap-4 mb-6">
           <div className="bg-green-50 rounded-lg p-4 text-center">

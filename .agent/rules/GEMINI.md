@@ -97,10 +97,11 @@ When auto-applying an agent, inform the user:
 
 ### 🔴 Safe Start Protocol (MANDATORY)
 
-**Mỗi khi bắt đầu phiên làm việc, trước khi thực hiện bất kỳ thay đổi nào:**
-1. Đọc và thực thi quy tắc đồng bộ an toàn tại `@[skills/vgvina-deploy-flow]` (Safe Start Protocol).
-2. Chạy `git fetch origin` để kiểm tra các nhánh phát triển mới của Hermes Agent (`dev/hermes-*`) trên VPS.
-3. Nếu phát hiện nhánh Hermes mới chưa được gộp, **bắt buộc** phải gộp (merge) vào nhánh chính trước khi code để tránh conflict.
+**Mỗi khi bắt đầu phiên làm việc hoặc trước khi thực hiện BẤT KỲ thay đổi code, UI, báo cáo hay SQL migration nào:**
+1. **BẮT BUỘC ĐỌC TRƯỚC TIÊN:** Đọc toàn bộ file `ENGINEERING_LESSONS_AND_HISTORY.md` ở thư mục gốc dự án để nắm rõ lịch sử sửa lỗi (Round 1 → Round 6) và kiểm tra đủ **14 Bất biến Kỹ thuật & Checklist Trước Khi Sửa Đổi** (phân biệt `BIGINT` vs `UUID`, đa tenant `public`/`hkd`, `SECURITY DEFINER`, `fetchAllRows`/`fetchInChunks`, tách nợ ảo `TK KN`/`TK Nợ NCC` khỏi quỹ thực, bảo toàn `initial_balance` & `discount`, `resolveScopedFacilityId`, lazy import `xlsx-js-style`, in A4 đa trang & Mobile `375px`). Sau mỗi đợt sửa lỗi/nâng cấp lớn, phải cập nhật bổ sung bài học mới vào file này.
+2. Đọc và thực thi quy tắc đồng bộ an toàn tại `@[skills/vgvina-deploy-flow]` (Safe Start Protocol).
+3. Chạy `git fetch origin` để kiểm tra các nhánh phát triển mới của Hermes Agent (`dev/hermes-*`) trên VPS.
+4. Nếu phát hiện nhánh Hermes mới chưa được gộp, **bắt buộc** phải gộp (merge) vào nhánh chính trước khi code để tránh conflict.
 
 ### 🌐 Language Handling
 

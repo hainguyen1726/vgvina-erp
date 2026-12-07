@@ -1,7 +1,9 @@
 import React from 'react';
 import { TelegramIcon } from '../icons/Icons';
+import { isHkdSite } from '../../src/utils/tenant';
 
 const TelegramButton: React.FC = () => {
+  if (isHkdSite()) return null;
   return (
     <a
       href="https://t.me/+lyYMIK3tfu8wZjY1"

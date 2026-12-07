@@ -28,9 +28,11 @@ const ScrollToTopButton: React.FC = () => {
 
   return (
     <button
+      type="button"
+      aria-label="Cuộn lên đầu trang"
       onClick={scrollToTop}
-      className={`fixed bottom-20 md:bottom-6 right-6 z-50 p-3 rounded-full text-[#0066cc] border-2 border-[#0066cc] hover:opacity-80 transition-all duration-300 ${
-        isVisible ? 'opacity-100' : 'opacity-0'
+      className={`fixed bottom-20 md:bottom-6 right-6 z-50 p-3 rounded-full bg-white/90 text-[#0066cc] border-2 border-[#0066cc] hover:opacity-80 transition-all duration-300 ${
+        isVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
       } focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#0066cc]`}
     >
       <ArrowUpIcon />

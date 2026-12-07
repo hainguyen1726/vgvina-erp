@@ -37,10 +37,10 @@ const More: React.FC = () => {
 
     const sections = [
         {
-            title: 'Báo cáo',
+            title: 'Báo cáo & Công nợ',
             links: [
-                { to: '/bao-cao/xuat-nhap', icon: <DonHangIcon />, label: 'Xuất/Nhập', color: 'bg-blue-100 text-blue-600', visible: can('reports', 'view') },
-                { to: '/bao-cao/ban-hang-hang-hoa', icon: <DonHangIcon />, label: 'Bán hàng theo Hàng hóa', color: 'bg-green-100 text-green-600', visible: can('reports', 'view') },
+                { to: '/bao-cao/xuat-nhap', icon: <DonHangIcon />, label: 'Xuất/Nhập', color: 'bg-blue-100 text-blue-600', visible: can('sales_orders', 'view') || can('purchase_orders', 'view') || can('reports', 'view') },
+                { to: '/bao-cao/ban-hang-hang-hoa', icon: <DonHangIcon />, label: 'Bán hàng theo Hàng hóa', color: 'bg-green-100 text-green-600', visible: can('sales_orders', 'view') || can('reports', 'view') },
                 { to: '/bao-cao/ton-kho', icon: <KhoIcon />, label: 'Tồn kho', color: 'bg-orange-100 text-orange-600', visible: can('inventory', 'view') },
                 { to: '/bao-cao/xuat-nhap-ton', icon: <KhoIcon />, label: 'Tổng hợp Xuất Nhập Tồn', color: 'bg-teal-100 text-teal-600', visible: can('inventory', 'view') },
                 { to: '/bao-cao/chuyen-kho', icon: <ArrowsUpDownIcon className="w-full h-full" />, label: 'Chuyển Kho', color: 'bg-purple-100 text-purple-600', visible: can('inventory', 'view') },
@@ -48,8 +48,9 @@ const More: React.FC = () => {
                 { to: '/bao-cao/thu-chi-doi-tuong', icon: <DoiTacIcon />, label: 'Thu chi theo Đối tượng', color: 'bg-purple-100 text-purple-600', visible: can('financial_transactions', 'view') },
                 { to: '/bao-cao/so-chi-tiet-cong-no', icon: <DoiTacIcon />, label: 'Sổ chi tiết Công nợ', color: 'bg-cyan-100 text-cyan-600', visible: can('debt', 'view') },
                 { to: '/bao-cao-cong-no', icon: <DoiTacIcon />, label: 'Báo cáo công nợ', color: 'bg-indigo-100 text-indigo-600', visible: can('debt', 'view') },
+                { to: '/canh-bao-no', icon: <DoiTacIcon />, label: 'Cảnh báo công nợ', color: 'bg-red-100 text-red-600', visible: can('debt', 'view') },
                 { to: '/bao-cao/trung-lap', icon: <DuplicateIcon />, label: 'Báo cáo Trùng lặp', color: 'bg-yellow-100 text-yellow-600', visible: can('financial_transactions', 'view') },
-                { to: '/bao-cao/tra-hang', icon: <ReturnIcon />, label: 'Báo cáo Trả Hàng', color: 'bg-red-100 text-red-600', visible: can('reports', 'view') },
+                { to: '/bao-cao/tra-hang', icon: <ReturnIcon />, label: 'Báo cáo Trả Hàng', color: 'bg-red-100 text-red-600', visible: can('sales_orders', 'view') || can('purchase_orders', 'view') || can('reports', 'view') },
                 { to: '/bao-cao/huy-hang', icon: <DeleteIcon />, label: 'Báo cáo Hủy Hàng', color: 'bg-gray-200 text-gray-600', visible: can('inventory', 'view') },
             ].filter(l => l.visible)
         },
@@ -67,19 +68,19 @@ const More: React.FC = () => {
                 { to: '/doi-tac', icon: <DoiTacIcon />, label: 'Khách hàng & ncc', color: 'bg-indigo-100 text-indigo-600', visible: can('partners', 'view') },
             ].filter(l => l.visible)
         },
-        ...(isAdmin ? [{
+        {
             title: 'Quản trị',
             links: [
-                { to: '/admin/tai-khoan', icon: <AccountIcon />, label: 'Tài khoản', color: 'bg-teal-100 text-teal-600' },
-                { to: '/admin/hang-muc', icon: <CategoryIcon />, label: 'Hạng mục', color: 'bg-teal-100 text-teal-600' },
-                { to: '/admin/danh-muc-san-pham', icon: <CategoryIcon />, label: 'Danh mục SP', color: 'bg-teal-100 text-teal-600' },
-                { to: '/admin/doi-tuong', icon: <DoiTacIcon />, label: 'Đối tượng', color: 'bg-teal-100 text-teal-600' },
-                { to: '/admin/chi-nhanh', icon: <CategoryIcon />, label: 'Chi nhánh', color: 'bg-teal-100 text-teal-600' },
-                { to: '/admin/thanh-vien', icon: <NguoiDungIcon />, label: 'Thành viên', color: 'bg-teal-100 text-teal-600' },
-                { to: '/admin/roles', icon: <NguoiDungIcon />, label: 'Vai trò & Quyền', color: 'bg-teal-100 text-teal-600' },
-                { to: '/admin/history', icon: <HistoryIcon />, label: 'Lịch sử', color: 'bg-teal-100 text-teal-600' },
-            ]
-        }] : [])
+                { to: '/admin/tai-khoan', icon: <AccountIcon />, label: 'Tài khoản', color: 'bg-teal-100 text-teal-600', visible: isAdmin || can('accounts', 'view') },
+                { to: '/admin/hang-muc', icon: <CategoryIcon />, label: 'Hạng mục', color: 'bg-teal-100 text-teal-600', visible: isAdmin || can('categories', 'view') },
+                { to: '/admin/danh-muc-san-pham', icon: <CategoryIcon />, label: 'Danh mục SP', color: 'bg-teal-100 text-teal-600', visible: isAdmin || can('categories', 'view') },
+                { to: '/admin/doi-tuong', icon: <DoiTacIcon />, label: 'Đối tượng', color: 'bg-teal-100 text-teal-600', visible: isAdmin || can('partners', 'edit') },
+                { to: '/admin/chi-nhanh', icon: <CategoryIcon />, label: 'Chi nhánh', color: 'bg-teal-100 text-teal-600', visible: isAdmin || can('facilities', 'view') },
+                { to: '/admin/thanh-vien', icon: <NguoiDungIcon />, label: 'Thành viên', color: 'bg-teal-100 text-teal-600', visible: isAdmin || can('users', 'view') },
+                { to: '/admin/roles', icon: <NguoiDungIcon />, label: 'Vai trò & Quyền', color: 'bg-teal-100 text-teal-600', visible: isAdmin },
+                { to: '/admin/history', icon: <HistoryIcon />, label: 'Lịch sử', color: 'bg-teal-100 text-teal-600', visible: isAdmin || can('audit_logs', 'view') },
+            ].filter(l => l.visible)
+        }
     ].filter(s => s.links.length > 0);
 
     return (

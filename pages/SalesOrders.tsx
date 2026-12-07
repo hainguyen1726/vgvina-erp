@@ -16,7 +16,9 @@ import PrintVoucherTemplate from '../components/print/PrintVoucherTemplate';
 // import { salesOrders as mockSalesOrders, purchaseOrders as mockPurchaseOrders } from '../data/mockData';
 import { DonHangIcon, ThuChiIcon, CongNoIcon, PlusIcon, ExportIcon, EditIcon, DeleteIcon, KhoIcon, ArrowUpIcon, ChevronDownIcon, ArrowsUpDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
 import { formatDate, formatDateToYYYYMMDD, getTodayYYYYMMDD } from '../src/utils/dateUtils';
-import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
+import { fetchInChunks } from '../src/utils/supabasePagination';
+import { debtService } from '../src/services/debtService';
 import { excelUtils } from '../src/utils/excelUtils';
 import { useNotification } from '../contexts/NotificationContext';
 import { useBranch } from '../contexts/BranchContext';
@@ -77,6 +79,8 @@ export const SalesOrderDetailModal = ({ item, onClose, onEditClick, onDeleteClic
   };
 
   const getPrintData = () => {
+    const itemsSubtotal = (item.items || []).reduce((s, i) => s + Math.round((Number(i.quantity) || 0) * (Number(i.price) || 0)), 0);
+    const discountNum = Number((item as any).discount) || Math.max(0, itemsSubtotal - (Number(item.total_amount) || 0));
     return {
       code: item.code,
       date: item.order_date,
@@ -88,16 +92,18 @@ export const SalesOrderDetailModal = ({ item, onClose, onEditClick, onDeleteClic
         unit: i.product.unit,
         quantity: i.quantity,
         price: i.price,
-        total: i.quantity * i.price,
+        total: Math.round(i.quantity * i.price),
         notes: i.notes || ''
       })),
       summary: {
+        subtotal: itemsSubtotal,
+        discount: discountNum,
         total: item.total_amount,
         paid: item.amount_paid,
-        remaining: item.total_amount - item.amount_paid
+        remaining: Math.max(0, item.total_amount - item.amount_paid)
       },
-      facility: item.facility_name, // Pass facility if template supports it, or put in notes
-      notes: item.notes || '', // Pass actual order notes instead of branch name
+      facility: item.facility_name,
+      notes: item.notes || '',
     };
   };
 
@@ -123,8 +129,14 @@ export const SalesOrderDetailModal = ({ item, onClose, onEditClick, onDeleteClic
                 <p className="text-gray-500 col-span-1">{isSalesOrder ? 'Khách hàng' : 'Nhà cung cấp'}:</p>
                 <p className="text-gray-800 font-medium col-span-2">{isSalesOrder ? (item as any).customer_name : (item as any).supplier_name}</p>
               </div>
+              {Number((item as any).discount || 0) > 0 && (
+                <div className="grid grid-cols-3 gap-4 items-center text-sm">
+                  <p className="text-gray-500 col-span-1">Chiết khấu / Giảm giá:</p>
+                  <p className="font-semibold text-amber-600 col-span-2 text-right tabular-nums">-{Number((item as any).discount).toLocaleString('vi-VN')} ₫</p>
+                </div>
+              )}
               <div className="grid grid-cols-3 gap-4 items-center text-sm">
-                <p className="text-gray-500 col-span-1">Tổng tiền:</p>
+                <p className="text-gray-500 col-span-1">Tổng tiền (sau giảm giá):</p>
                 <p className="font-semibold text-blue-600 col-span-2 text-right tabular-nums">{item.total_amount.toLocaleString('vi-VN')} ₫</p>
               </div>
               <div className="grid grid-cols-3 gap-4 items-center text-sm">
@@ -189,11 +201,11 @@ export const SalesOrderDetailModal = ({ item, onClose, onEditClick, onDeleteClic
             </div>
           </div>
           <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
-            {isSalesOrder && item.status === OrderStatus.COMPLETED && (
+            {(item.status === OrderStatus.COMPLETED || item.status === OrderStatus.DELIVERED) && can(isSalesOrder ? 'sales_orders' : 'purchase_orders', 'create') && (
               <button 
                 onClick={() => onReturnClick?.(item)} 
                 className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-orange-600 hover:bg-orange-700 text-white rounded-lg transition-colors whitespace-nowrap"
-                title="Khách trả hàng cho đơn này"
+                title={isSalesOrder ? "Khách trả hàng cho đơn này" : "Trả hàng nhà cung cấp cho phiếu này"}
               >
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M9 15 3 9m0 0 6-6M3 9h12a6 6 0 0 1 0 12h-3" />
@@ -317,12 +329,19 @@ const ReportInventoryTransactions: React.FC = () => {
   const fetchOrders = async () => {
     try {
       setLoading(true);
+      const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
       const salesEmployeeFilter = getScopedEmployeeFilter(currentUser, 'sales');
       const purchaseEmployeeFilter = getScopedEmployeeFilter(currentUser, 'purchase');
+      const canViewSales = can('sales_orders', 'view');
+      const canViewPurchases = can('purchase_orders', 'view');
 
       const [sales, purchases] = await Promise.all([
-        orderService.getSalesOrders(selectedFacilityId || undefined, salesEmployeeFilter, dateRange.from, dateRange.to),
-        orderService.getPurchaseOrders(selectedFacilityId || undefined, purchaseEmployeeFilter, dateRange.from, dateRange.to)
+        canViewSales
+          ? orderService.getSalesOrders(scopedFacility, salesEmployeeFilter, dateRange.from, dateRange.to)
+          : Promise.resolve([] as SalesOrder[]),
+        canViewPurchases
+          ? orderService.getPurchaseOrders(scopedFacility, purchaseEmployeeFilter, dateRange.from, dateRange.to)
+          : Promise.resolve([] as PurchaseOrder[])
       ]);
       setSalesOrders(sales);
       setPurchaseOrders(purchases);
@@ -582,13 +601,17 @@ const ReportInventoryTransactions: React.FC = () => {
           groupedRows[code].push({ row, index: index + 2 });
         });
 
-        // Check for existing order codes in database
+        // Check for existing order codes in database (chunked to avoid URL overflow on 300+ rows)
         const codesToCheck = Object.keys(groupedRows);
         const orderTable = viewMode === 'export' ? 'vgvina_sales_orders' : 'vgvina_purchase_orders';
-        const { data: existingCodesData } = await supabase
-          .from(orderTable)
-          .select('code')
-          .in('code', codesToCheck);
+        const existingCodesData = await fetchInChunks<any>(codesToCheck, async (chunkCodes) => {
+          const { data: rows, error } = await supabase
+            .from(orderTable)
+            .select('code')
+            .in('code', chunkCodes);
+          if (error) throw error;
+          return rows || [];
+        });
 
         const existingCodes = new Set((existingCodesData || []).map((o: any) => o.code));
 
@@ -807,14 +830,20 @@ const ReportInventoryTransactions: React.FC = () => {
     try {
       setIsImporting(true);
       let successCount = 0;
+      const affectedPartnerIds = new Set<string>();
       for (const order of dataToImport) {
+        if (order.partnerId) affectedPartnerIds.add(String(order.partnerId));
         if (viewMode === 'export') {
-          await orderService.createSalesOrder(order);
+          await orderService.createSalesOrder(order, { skipReconcile: true });
         } else {
-          await orderService.createPurchaseOrder(order);
+          await orderService.createPurchaseOrder(order, { skipReconcile: true });
         }
         successCount++;
       }
+      for (const pid of affectedPartnerIds) {
+        await debtService.reconcilePartnerDebts(pid, currentUser?.name || 'Hệ thống');
+      }
+      await accountService.syncDebtAccountsBalance();
       showNotification(`Đã import thành công ${successCount} phiếu ${viewMode === 'export' ? 'xuất kho' : 'nhập kho'}.`, 'success');
       setDataToImport(null);
       setImportErrors([]);
@@ -894,18 +923,24 @@ const ReportInventoryTransactions: React.FC = () => {
         onSearch={setSearchTerm}
         searchPlaceholder={searchPlaceholder}
         filterActions={filterButtons}
-        primaryActions={[
-          {
-            label: 'Tạo phiếu', icon: <PlusIcon />, onClick: () => { }, subActions: [
-              ...(can('financial_transactions', 'create') ? [{ label: 'Phiếu thu/chi', onClick: () => handleOpenVoucherModal('income-expense-voucher') }] : []),
-              ...(can('purchase_orders', 'create') ? [{ label: 'Phiếu nhập hàng', onClick: () => handleOpenVoucherModal('purchase-order') }] : []),
-              ...(can('sales_orders', 'create') ? [{ label: 'Phiếu xuất hàng', onClick: () => handleOpenVoucherModal('delivery-note') }] : []),
-            ],
-          },
-          { label: 'Tải mẫu', icon: <ExportIcon />, onClick: handleDownloadTemplate, variant: 'secondary' as any },
-          { label: 'Import', icon: <PlusIcon />, onClick: handleImportClick, variant: 'secondary' as any },
-          ...(can('reports', 'export') ? [{ label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportExcel, variant: 'secondary' as any }] : []),
-        ]}
+        primaryActions={(() => {
+          const createSubActions = [
+            ...(can('financial_transactions', 'create') ? [{ label: 'Phiếu thu/chi', onClick: () => handleOpenVoucherModal('income-expense-voucher') }] : []),
+            ...(can('purchase_orders', 'create') ? [{ label: 'Phiếu nhập hàng', onClick: () => handleOpenVoucherModal('purchase-order') }] : []),
+            ...(can('sales_orders', 'create') ? [{ label: 'Phiếu xuất hàng', onClick: () => handleOpenVoucherModal('delivery-note') }] : []),
+          ];
+          const canImportCurrentMode = can(viewMode === 'export' ? 'sales_orders' : 'purchase_orders', 'create');
+          return [
+            ...(createSubActions.length > 0 ? [{
+              label: 'Tạo phiếu', icon: <PlusIcon />, onClick: () => { }, subActions: createSubActions,
+            }] : []),
+            ...(canImportCurrentMode ? [
+              { label: 'Tải mẫu', icon: <ExportIcon />, onClick: handleDownloadTemplate, variant: 'secondary' as any },
+              { label: 'Import', icon: <PlusIcon />, onClick: handleImportClick, variant: 'secondary' as any },
+            ] : []),
+            ...(can('reports', 'export') || can(viewMode === 'export' ? 'sales_orders' : 'purchase_orders', 'view') ? [{ label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportExcel, variant: 'secondary' as any }] : []),
+          ];
+        })()}
         columns={allColumns}
         visibleColumns={visibleColumns}
         onVisibleColumnsChange={setVisibleColumns}

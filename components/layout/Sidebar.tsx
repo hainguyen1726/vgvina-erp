@@ -5,7 +5,7 @@ import { DashboardIcon, ThuChiIcon, CongNoIcon, DoiTacIcon, BaoCaoIcon, AdminIco
 import { useBranch } from '../../contexts/BranchContext';
 import { supabase } from '../../src/supabaseClient';
 import { isHkdSite } from '../../src/utils/tenant';
-import { isAdminUser, hasAnyCreateVoucherPermission } from '../../src/utils/rbac';
+import { isAdminUser, hasAnyCreateVoucherPermission, hasAnyReportPermission } from '../../src/utils/rbac';
 
 interface SidebarProps {
   onCollapsedChange?: (isCollapsed: boolean) => void;
@@ -36,17 +36,17 @@ const Sidebar: React.FC<SidebarProps> = ({ onCollapsedChange }) => {
   const location = useLocation();
 
   const reportSubItems = [
-    { name: 'Tổng quan', path: '/bao-cao', visible: can('reports', 'view') },
-    { name: Page.XuatNhap, path: '/bao-cao/xuat-nhap', visible: can('reports', 'view') },
+    { name: 'Tổng quan', path: '/bao-cao', visible: hasAnyReportPermission(currentUser) },
+    { name: Page.XuatNhap, path: '/bao-cao/xuat-nhap', visible: can('sales_orders', 'view') || can('purchase_orders', 'view') || can('reports', 'view') },
     { name: Page.TonKho, path: '/bao-cao/ton-kho', visible: can('inventory', 'view') },
-    { name: 'Bán hàng theo Hàng hóa', path: '/bao-cao/ban-hang-hang-hoa', visible: can('reports', 'view') },
+    { name: 'Bán hàng theo Hàng hóa', path: '/bao-cao/ban-hang-hang-hoa', visible: can('sales_orders', 'view') || can('reports', 'view') },
     { name: 'Tổng hợp Xuất Nhập Tồn', path: '/bao-cao/xuat-nhap-ton', visible: can('inventory', 'view') },
     { name: 'Chuyển kho', path: '/bao-cao/chuyen-kho', visible: can('inventory', 'view') },
     { name: 'Thu chi Hạng mục', path: '/bao-cao/thu-chi-hang-muc', visible: can('financial_transactions', 'view') },
     { name: 'Thu chi Đối tượng', path: '/bao-cao/thu-chi-doi-tuong', visible: can('financial_transactions', 'view') },
     { name: 'Sổ chi tiết công nợ', path: '/bao-cao/so-chi-tiet-cong-no', visible: can('debt', 'view') },
     { name: 'Trùng lặp', path: '/bao-cao/trung-lap', visible: can('financial_transactions', 'view') },
-    { name: 'Trả hàng', path: '/bao-cao/tra-hang', visible: can('reports', 'view') },
+    { name: 'Trả hàng', path: '/bao-cao/tra-hang', visible: can('sales_orders', 'view') || can('purchase_orders', 'view') || can('reports', 'view') },
     { name: 'Hủy hàng', path: '/bao-cao/huy-hang', visible: can('inventory', 'view') },
   ].filter(sub => sub.visible);
 
@@ -74,22 +74,24 @@ const Sidebar: React.FC<SidebarProps> = ({ onCollapsedChange }) => {
     subItems?: Array<{ name: string; path: string }>;
   }
 
-  const menuItems: SidebarMenuItem[] = isAdmin
+  const adminSubItems = [
+    { name: 'Tổng quan', path: '/admin', visible: isAdmin },
+    { name: 'Tài khoản', path: '/admin/tai-khoan', visible: isAdmin || can('accounts', 'view') },
+    { name: 'Hạng mục', path: '/admin/hang-muc', visible: isAdmin || can('categories', 'view') },
+    { name: 'Danh mục sản phẩm', path: '/admin/danh-muc-san-pham', visible: isAdmin || can('categories', 'view') },
+    { name: 'Đối tượng', path: '/admin/doi-tuong', visible: isAdmin || can('partners', 'edit') },
+    { name: 'Quản lý thành viên', path: '/admin/thanh-vien', visible: isAdmin || can('users', 'view') },
+    { name: 'Vai trò & Phân quyền', path: '/admin/roles', visible: isAdmin },
+    { name: 'Quản lý chi nhánh', path: '/admin/chi-nhanh', visible: isAdmin || can('facilities', 'view') },
+    { name: 'Lịch sử thao tác', path: '/admin/history', visible: isAdmin || can('audit_logs', 'view') },
+  ].filter(sub => sub.visible);
+
+  const menuItems: SidebarMenuItem[] = adminSubItems.length > 0
     ? [...baseMenuItems, {
         name: Page.QuanTri,
         icon: <AdminIcon />,
         visible: true,
-        subItems: [
-          { name: 'Tổng quan', path: '/admin' },
-          { name: 'Tài khoản', path: '/admin/tai-khoan' },
-          { name: 'Hạng mục', path: '/admin/hang-muc' },
-          { name: 'Danh mục sản phẩm', path: '/admin/danh-muc-san-pham' },
-          { name: 'Đối tượng', path: '/admin/doi-tuong' },
-          { name: 'Quản lý thành viên', path: '/admin/thanh-vien' },
-          { name: 'Vai trò & Phân quyền', path: '/admin/roles' },
-          { name: 'Quản lý chi nhánh', path: '/admin/chi-nhanh' },
-          { name: 'Lịch sử thao tác', path: '/admin/history' }
-        ]
+        subItems: adminSubItems.map(({ name, path }) => ({ name, path })),
       }]
     : baseMenuItems;
 

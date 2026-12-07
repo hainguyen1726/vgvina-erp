@@ -4,6 +4,7 @@ import { AccountIcon, CategoryIcon, DoiTacIcon, NguoiDungIcon, HistoryIcon } fro
 import { debtService } from '../src/services/debtService';
 import { useBranch } from '../contexts/BranchContext';
 import { useNotification } from '../contexts/NotificationContext';
+import { isAdminUser } from '../src/utils/rbac';
 
 const SyncIcon: React.FC = () => (
   <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-full h-full">
@@ -12,20 +13,21 @@ const SyncIcon: React.FC = () => (
 );
 
 const Admin: React.FC = () => {
-  const { currentUser } = useBranch();
+  const { currentUser, can } = useBranch();
   const { showNotification } = useNotification();
   const [isSyncing, setIsSyncing] = useState(false);
+  const isAdmin = isAdminUser(currentUser);
 
   const adminSections = [
-    { name: 'Tài khoản', path: '/admin/tai-khoan', icon: <AccountIcon />, color: 'blue' },
-    { name: 'Hạng mục', path: '/admin/hang-muc', icon: <CategoryIcon />, color: 'green' },
-    { name: 'Danh mục sản phẩm', path: '/admin/danh-muc-san-pham', icon: <CategoryIcon />, color: 'pink' },
-    { name: 'Đối tượng', path: '/admin/doi-tuong', icon: <DoiTacIcon />, color: 'purple' },
-    { name: 'Chi nhánh', path: '/admin/chi-nhanh', icon: <CategoryIcon />, color: 'yellow' },
-    { name: 'Thành viên', path: '/admin/thanh-vien', icon: <NguoiDungIcon />, color: 'indigo' },
-    { name: 'Vai trò & Quyền', path: '/admin/roles', icon: <NguoiDungIcon />, color: 'orange' },
-    { name: 'Kiểm tra lịch sử', path: '/admin/history', icon: <HistoryIcon />, color: 'teal' },
-  ];
+    { name: 'Tài khoản', path: '/admin/tai-khoan', icon: <AccountIcon />, color: 'blue', visible: isAdmin || can('accounts', 'view') },
+    { name: 'Hạng mục', path: '/admin/hang-muc', icon: <CategoryIcon />, color: 'green', visible: isAdmin || can('categories', 'view') },
+    { name: 'Danh mục sản phẩm', path: '/admin/danh-muc-san-pham', icon: <CategoryIcon />, color: 'pink', visible: isAdmin || can('categories', 'view') },
+    { name: 'Đối tượng', path: '/admin/doi-tuong', icon: <DoiTacIcon />, color: 'purple', visible: isAdmin || can('partners', 'edit') },
+    { name: 'Chi nhánh', path: '/admin/chi-nhanh', icon: <CategoryIcon />, color: 'yellow', visible: isAdmin || can('facilities', 'view') },
+    { name: 'Thành viên', path: '/admin/thanh-vien', icon: <NguoiDungIcon />, color: 'indigo', visible: isAdmin || can('users', 'view') },
+    { name: 'Vai trò & Quyền', path: '/admin/roles', icon: <NguoiDungIcon />, color: 'orange', visible: isAdmin },
+    { name: 'Kiểm tra lịch sử', path: '/admin/history', icon: <HistoryIcon />, color: 'teal', visible: isAdmin || can('audit_logs', 'view') },
+  ].filter(s => s.visible);
 
   const colorClasses = {
     blue: 'bg-blue-100 text-blue-600',
@@ -83,6 +85,7 @@ const Admin: React.FC = () => {
       </div>
 
       {/* Công cụ hệ thống (System Tools) */}
+      {(isAdmin || can('debt', 'edit')) && (
       <div className="mt-10 border-t pt-8">
         <h2 className="text-lg font-bold text-gray-800 mb-4">Công cụ hệ thống</h2>
         <div className="bg-white rounded-xl shadow-md p-6 flex flex-col sm:flex-row items-center justify-between border border-gray-150">
@@ -118,6 +121,7 @@ const Admin: React.FC = () => {
           </button>
         </div>
       </div>
+      )}
     </div>
   );
 };

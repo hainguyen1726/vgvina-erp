@@ -5,6 +5,8 @@ import { AdminAccount } from '../types';
 import { PlusIcon, SearchIcon, ChevronLeftIcon, EditIcon, DeleteIcon, ChevronRightIcon } from '../components/icons/Icons';
 import Pagination from '../components/ui/Pagination';
 import { useNotification } from '../contexts/NotificationContext';
+import { useBranch } from '../contexts/BranchContext';
+import { isVirtualDebtAccountName } from '../src/utils/dataVisibilityCore';
 import ConfirmationModal from '../components/modals/ConfirmationModal';
 
 type AccountType = 'Tiền mặt' | 'Ngân hàng' | 'Thẻ tín dụng';
@@ -144,6 +146,7 @@ const AddAccountModal: React.FC<{ isOpen: boolean; onClose: () => void; onSave: 
 
 const AdminAccounts: React.FC = () => {
     const { showNotification } = useNotification();
+    const { can } = useBranch();
     const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
     const [currentPage, setCurrentPage] = useState(1);
     const [itemsPerPage, setItemsPerPage] = useState(isMobile ? 8 : 12);
@@ -181,10 +184,14 @@ const AdminAccounts: React.FC = () => {
         return () => window.removeEventListener('resize', handleResize);
     }, [isMobile]);
 
-    const { totalBalance, accountCount } = useMemo(() => {
-        const totalBalance = accounts.reduce((sum, acc) => sum + acc.balance, 0);
-        const accountCount = accounts.length;
-        return { totalBalance, accountCount };
+    const { totalRealBalance, realAccountCount, accountCount } = useMemo(() => {
+        const realAccounts = accounts.filter(acc => !isVirtualDebtAccountName(acc.name));
+        const totalRealBalance = realAccounts.reduce((sum, acc) => sum + (Number(acc.balance) || 0), 0);
+        return {
+            totalRealBalance,
+            realAccountCount: realAccounts.length,
+            accountCount: accounts.length
+        };
     }, [accounts]);
 
     const filteredAccounts = useMemo(() => {
@@ -221,23 +228,25 @@ const AdminAccounts: React.FC = () => {
                         </Link>
                         <h1 className="text-xl font-bold text-gray-800 whitespace-nowrap">Quản lý tài khoản</h1>
                     </div>
-                    <button onClick={() => setIsAddModalOpen(true)} className="w-full sm:w-auto flex items-center justify-center px-4 py-2 text-sm font-medium text-white bg-[#0066cc] rounded-md hover:bg-[#0052a3] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#0066cc]">
-                        <PlusIcon className="mr-2" />
-                        Thêm tài khoản
-                    </button>
+                    {can('accounts', 'create') && (
+                        <button onClick={() => setIsAddModalOpen(true)} className="w-full sm:w-auto flex items-center justify-center px-4 py-2 text-sm font-medium text-white bg-[#0066cc] rounded-md hover:bg-[#0052a3] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#0066cc]">
+                            <PlusIcon className="mr-2" />
+                            Thêm tài khoản
+                        </button>
+                    )}
                 </header>
 
                 {/* Summary Cards */}
                 <div className="grid grid-cols-2 gap-4 mb-6">
                     <div className="block bg-blue-50 p-4 rounded-lg border border-blue-200">
-                        <p className="text-sm font-medium text-blue-800">Tổng số dư</p>
-                        <p className={`text-lg font-bold mt-1 ${totalBalance >= 0 ? 'text-blue-900' : 'text-red-600'}`}>
-                            {totalBalance.toLocaleString('vi-VN')} ₫
+                        <p className="text-sm font-medium text-blue-800">Tổng số dư quỹ thực (Tiền & NH)</p>
+                        <p className={`text-lg font-bold mt-1 ${totalRealBalance >= 0 ? 'text-blue-900' : 'text-red-600'}`}>
+                            {totalRealBalance.toLocaleString('vi-VN')} ₫
                         </p>
                     </div>
                     <div className="block bg-gray-50 p-4 rounded-lg border border-gray-200">
                         <p className="text-sm font-medium text-gray-600">Số lượng tài khoản</p>
-                        <p className="text-lg font-bold text-gray-800 mt-1">{accountCount}</p>
+                        <p className="text-lg font-bold text-gray-800 mt-1">{realAccountCount} quỹ thực ({accountCount} tổng)</p>
                     </div>
                 </div>
 

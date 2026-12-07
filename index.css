@@ -73,8 +73,8 @@ body {
     margin: 0 !important;
     padding: 0 !important;
     height: auto !important;
-    max-height: 100% !important;
-    overflow: hidden !important;
+    max-height: none !important;
+    overflow: visible !important;
     background: white !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
@@ -86,10 +86,23 @@ body {
     position: relative !important;
     box-sizing: border-box !important;
     background: white !important;
-    page-break-inside: avoid !important;
-    page-break-after: avoid !important;
-    break-inside: avoid !important;
-    break-after: avoid !important;
+  }
+
+  table {
+    page-break-inside: auto;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tfoot {
+    display: table-row-group;
+  }
+
+  tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
   }
 
   .print-footer {

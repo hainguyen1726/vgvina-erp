@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { formatDate, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
-import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
 import { isVirtualDebtAccountName, isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import { useLocation, Link, useNavigate } from 'react-router-dom';
 import FilterBar from '../components/ui/FilterBar';
@@ -268,10 +268,11 @@ const IncomeExpense: React.FC = () => {
       // Calculate local VN YYYY-MM-DD bounds cleanly
       const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
 
+      const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
       const data = await transactionService.getTransactions(
         typeFilter || 'All',
         undefined,
-        selectedFacilityId || undefined,
+        scopedFacility,
         employeeIdFilter,
         undefined,
         range.fromStr,

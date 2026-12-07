@@ -3,6 +3,7 @@ import { useBranch } from '../contexts/BranchContext';
 import { supabase } from '../src/supabaseClient';
 import { useNavigate } from 'react-router-dom';
 import { isHkdSite } from '../src/utils/tenant';
+import { isDeactivatedUser } from '../src/utils/rbac';
 
 const PendingApproval: React.FC = () => {
     const { currentUser } = useBranch();
@@ -24,8 +25,8 @@ const PendingApproval: React.FC = () => {
         navigate('/login');
     };
 
-    const status = (currentUser?.status || '').trim();
-    const isInactive = status === 'Inactive' || status === 'Đã nghỉ việc';
+    const isInactive = isDeactivatedUser(currentUser);
+    const identityLabel = currentUser?.email || currentUser?.username || '';
 
     return (
         <div className="min-h-screen bg-gray-50 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
@@ -42,8 +43,8 @@ const PendingApproval: React.FC = () => {
                     </h2>
                     <p className="text-gray-600 mb-6">
                         {isInactive
-                            ? <>Tài khoản <span className="font-semibold">{currentUser?.name}</span> ({currentUser?.email}) hiện đã ngừng hoạt động hoặc bị khóa quyền truy cập.</>
-                            : <>Tài khoản <span className="font-semibold">{currentUser?.name}</span> ({currentUser?.email}) của bạn đang chờ Quản trị viên phê duyệt.</>
+                            ? <>Tài khoản <span className="font-semibold">{currentUser?.name}</span>{identityLabel ? ` (${identityLabel})` : ''} hiện đã ngừng hoạt động hoặc bị khóa quyền truy cập.</>
+                            : <>Tài khoản <span className="font-semibold">{currentUser?.name}</span>{identityLabel ? ` (${identityLabel})` : ''} của bạn đang chờ Quản trị viên phê duyệt.</>
                         }
                     </p>
 

@@ -7,18 +7,19 @@ const ReportsLanding: React.FC = () => {
   const { can } = useBranch();
 
   const reportSections = [
-    { name: 'Xuất/Nhập', path: '/bao-cao/xuat-nhap', icon: <DonHangIcon />, color: 'blue', module: 'reports' },
-    { name: 'Bán hàng theo Hàng hóa', path: '/bao-cao/ban-hang-hang-hoa', icon: <DonHangIcon />, color: 'green', module: 'reports' },
-    { name: 'Tồn kho', path: '/bao-cao/ton-kho', icon: <KhoIcon />, color: 'orange', module: 'inventory' },
-    { name: 'Tổng hợp Xuất Nhập Tồn', path: '/bao-cao/xuat-nhap-ton', icon: <KhoIcon />, color: 'teal', module: 'inventory' },
-    { name: 'Chuyển Kho', path: '/bao-cao/chuyen-kho', icon: <ArrowsUpDownIcon className="w-full h-full" />, color: 'purple', module: 'inventory' },
-    { name: 'Thu chi theo Hạng mục', path: '/bao-cao/thu-chi-hang-muc', icon: <PieChartIcon className="h-full w-full" />, color: 'green', module: 'financial_transactions' },
-    { name: 'Thu chi theo Đối tượng', path: '/bao-cao/thu-chi-doi-tuong', icon: <DoiTacIcon />, color: 'purple', module: 'financial_transactions' },
-    { name: 'Sổ chi tiết Công nợ', path: '/bao-cao/so-chi-tiet-cong-no', icon: <DoiTacIcon />, color: 'cyan', module: 'debt' },
-    { name: 'Báo cáo Trùng lặp', path: '/bao-cao/trung-lap', icon: <DuplicateIcon />, color: 'yellow', module: 'financial_transactions' },
-    { name: 'Báo cáo Trả Hàng', path: '/bao-cao/tra-hang', icon: <ReturnIcon />, color: 'red', module: 'reports' },
-    { name: 'Báo cáo Hủy Hàng', path: '/bao-cao/huy-hang', icon: <DeleteIcon />, color: 'gray', module: 'inventory' },
-  ].filter(section => can(section.module, 'view'));
+    { name: 'Xuất/Nhập', path: '/bao-cao/xuat-nhap', icon: <DonHangIcon />, color: 'blue', visible: can('sales_orders', 'view') || can('purchase_orders', 'view') || can('reports', 'view') },
+    { name: 'Bán hàng theo Hàng hóa', path: '/bao-cao/ban-hang-hang-hoa', icon: <DonHangIcon />, color: 'green', visible: can('sales_orders', 'view') || can('reports', 'view') },
+    { name: 'Tồn kho', path: '/bao-cao/ton-kho', icon: <KhoIcon />, color: 'orange', visible: can('inventory', 'view') },
+    { name: 'Tổng hợp Xuất Nhập Tồn', path: '/bao-cao/xuat-nhap-ton', icon: <KhoIcon />, color: 'teal', visible: can('inventory', 'view') },
+    { name: 'Chuyển Kho', path: '/bao-cao/chuyen-kho', icon: <ArrowsUpDownIcon className="w-full h-full" />, color: 'purple', visible: can('inventory', 'view') },
+    { name: 'Thu chi theo Hạng mục', path: '/bao-cao/thu-chi-hang-muc', icon: <PieChartIcon className="h-full w-full" />, color: 'green', visible: can('financial_transactions', 'view') },
+    { name: 'Thu chi theo Đối tượng', path: '/bao-cao/thu-chi-doi-tuong', icon: <DoiTacIcon />, color: 'purple', visible: can('financial_transactions', 'view') },
+    { name: 'Sổ chi tiết Công nợ', path: '/bao-cao/so-chi-tiet-cong-no', icon: <DoiTacIcon />, color: 'cyan', visible: can('debt', 'view') },
+    { name: 'Báo cáo Tuổi nợ', path: '/bao-cao-cong-no', icon: <DoiTacIcon />, color: 'blue', visible: can('debt', 'view') },
+    { name: 'Báo cáo Trùng lặp', path: '/bao-cao/trung-lap', icon: <DuplicateIcon />, color: 'yellow', visible: can('financial_transactions', 'view') },
+    { name: 'Báo cáo Trả Hàng', path: '/bao-cao/tra-hang', icon: <ReturnIcon />, color: 'red', visible: can('sales_orders', 'view') || can('purchase_orders', 'view') || can('reports', 'view') },
+    { name: 'Báo cáo Hủy Hàng', path: '/bao-cao/huy-hang', icon: <DeleteIcon />, color: 'gray', visible: can('inventory', 'view') },
+  ].filter(section => section.visible);
 
   const colorClasses = {
     blue: 'bg-blue-100 text-blue-600',

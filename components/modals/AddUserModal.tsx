@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '../../src/supabaseClient';
 import { userService } from '../../src/services/userService';
 import ConfirmationModal from './ConfirmationModal';
+import { isHkdSite } from '../../src/utils/tenant';
 
 interface AddUserModalProps {
     isOpen: boolean;
@@ -144,7 +145,7 @@ const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose, onSave }) 
         setError('');
         try {
             const effectiveEmail = formData.email.trim()
-                || `${formData.username.trim().toLowerCase()}@vgvina.com`;
+                || (isHkdSite() ? '' : `${formData.username.trim().toLowerCase()}@vgvina.com`);
             await onSave({
                 ...formData,
                 email: effectiveEmail,
@@ -193,7 +194,11 @@ const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose, onSave }) 
                     <div>
                         <label className="block text-sm font-medium text-gray-700">Email</label>
                         <input type="email" name="email" value={formData.email} onChange={handleChange} className="mt-1 w-full p-2 border rounded" placeholder="email@example.com" />
-                        <p className="text-xs text-gray-500 mt-1">Để trống sẽ tự sinh email nội bộ từ tên đăng nhập. Đăng nhập vẫn dùng được tên đăng nhập.</p>
+                        <p className="text-xs text-gray-500 mt-1">
+                            {isHkdSite()
+                                ? 'Không bắt buộc. Nhân viên đăng nhập trực tiếp bằng tên đăng nhập.'
+                                : 'Để trống sẽ tự sinh email nội bộ từ tên đăng nhập. Đăng nhập vẫn dùng được tên đăng nhập.'}
+                        </p>
                     </div>
 
                     <div>

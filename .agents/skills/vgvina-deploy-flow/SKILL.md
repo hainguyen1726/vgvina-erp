@@ -5,7 +5,16 @@ description: Hướng dẫn đồng bộ mã nguồn dự án vgvina-erp và dep
 
 # 🚀 VGVINA-ERP — Hướng dẫn toàn diện cho AI Agent (Antigravity & Hermes)
 
-> Đọc toàn bộ file này trước khi bắt đầu làm việc. Mọi thông tin cần thiết đều có ở đây.
+> Đọc toàn bộ file này **VÀ file `ENGINEERING_LESSONS_AND_HISTORY.md` ở thư mục gốc dự án** trước khi bắt đầu làm việc. Mọi thông tin hạ tầng, lịch sử sửa lỗi và 14 bất biến kỹ thuật cấm vi phạm đều nằm ở đó.
+
+---
+
+## 📘 BƯỚC 0 (BẮT BUỘC TUYỆT ĐỐI): ĐỌC `ENGINEERING_LESSONS_AND_HISTORY.md` TRƯỚC KHI SỬA BẤT KỲ FILE NÀO
+
+> [!CAUTION]
+> **Cả Antigravity (Local) và Hermes Agent (VPS) BẮT BUỘC phải đọc `ENGINEERING_LESSONS_AND_HISTORY.md` trước mọi thao tác sửa code, giao diện hoặc chạy SQL migration.**
+> - Đối chiếu đầy đủ **Checklist 8 điểm Trước Khi Sửa Đổi** và **14 Bất biến Kỹ thuật** (kiểu khóa `BIGINT` user vs `UUID` thực thể, đa tenant `baocao.vgvina.com` `public` vs `hkd.vgvina.com` `hkd`, bảo mật `SECURITY DEFINER`, `fetchAllRows` + `fetchInChunks`, tách tài khoản nợ ảo `TK KN`/`TK Nợ NCC` khỏi quỹ thực, bảo toàn `initial_balance` & `discount`, cô lập chi nhánh `resolveScopedFacilityId`, lazy-load `xlsx-js-style`, in A4 đa trang, cấm `git add .`).
+> - Mọi đợt sửa lỗi hoặc thay đổi logic lớn sau khi hoàn thành đều phải được ghi nối tiếp vào `ENGINEERING_LESSONS_AND_HISTORY.md`.
 
 ---
 
@@ -242,12 +251,13 @@ ssh vgvina-vps "bash /root/vgvina-erp-source/vps_deploy.sh"
 
 ## 7. 🤖 Quy trình làm việc của Hermes Agent
 
-### Bước 1: Chuẩn bị trước khi sửa
+### Bước 1: Chuẩn bị & Đọc tài liệu bài học bắt buộc trước khi sửa
 ```bash
 ssh vgvina-vps "
   cd /root/vgvina-erp-source &&
   git checkout main &&
   git pull origin main &&
+  cat ENGINEERING_LESSONS_AND_HISTORY.md &&
   git checkout -b dev/hermes-$(date +%Y%m%d-%H%M)
 "
 ```
@@ -261,12 +271,13 @@ ssh vgvina-vps "nano /root/vgvina-erp-source/pages/TrangCanSua.tsx"
 ssh vgvina-vps "sed -i 's/text cũ/text mới/g' /root/vgvina-erp-source/pages/TrangCanSua.tsx"
 ```
 
-### Bước 3: Commit và push lên GitHub
+### Bước 3: Commit tường minh từng file và push lên GitHub (CẤM `git add .`)
 ```bash
 BRANCH_NAME="dev/hermes-$(date +%Y%m%d-%H%M)"
 ssh vgvina-vps "
   cd /root/vgvina-erp-source &&
-  git add . &&
+  git status --short &&
+  git add <danh-sach-file-da-sua> &&
   git commit -m 'hermes: [mô tả thay đổi ngắn gọn]' &&
   git push origin $BRANCH_NAME
 "

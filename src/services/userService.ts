@@ -321,7 +321,11 @@ export const userService = {
                 facility_id: fid,
                 is_primary: fid === primaryId,
             }));
-            await supabase.from('vgvina_user_facilities').insert(rows);
+            const { error: facErr } = await supabase.from('vgvina_user_facilities').insert(rows);
+            if (facErr) {
+                console.error('Error assigning facilities to new user:', facErr);
+                throw facErr;
+            }
         }
 
         // 4a. HKD: hash password on server via RPC into hkd.vgvina_user_credentials
@@ -369,29 +373,42 @@ export const userService = {
         return newUser;
     },
 
-    async updateUserPassword(email: string, newPassword: string): Promise<any> {
-        if (!email) {
-            throw new Error('User does not have an email address to reset password.');
-        }
+    async updateUserPassword(email: string, newPassword: string, userId?: number | string): Promise<any> {
         const isHkd = isHkdSite();
 
         if (isHkd) {
-            const { data: userRow, error: lookupErr } = await supabase
-                .from('vgvina_users')
-                .select('id')
-                .eq('email', email)
-                .maybeSingle();
-            if (lookupErr || !userRow) {
-                throw new Error('Không tìm thấy tài khoản người dùng HKD.');
+            let targetId = userId !== undefined && userId !== null && String(userId).trim() !== ''
+                ? Number(userId)
+                : NaN;
+
+            if (!Number.isFinite(targetId) || targetId <= 0) {
+                if (!email) {
+                    throw new Error('Không xác định được tài khoản người dùng HKD.');
+                }
+                const { data: userRows, error: lookupErr } = await supabase
+                    .from('vgvina_users')
+                    .select('id')
+                    .eq('email', email)
+                    .limit(1);
+                if (lookupErr || !userRows || userRows.length === 0) {
+                    throw new Error('Không tìm thấy tài khoản người dùng HKD.');
+                }
+                targetId = Number(userRows[0].id);
             }
+
             const token = localStorage.getItem('hkd_session_token') || '';
-            const { error } = await supabase.rpc('set_hkd_user_password', {
+            const { data, error } = await supabase.rpc('set_hkd_user_password', {
                 p_token: token,
-                p_target_user_id: userRow.id,
+                p_target_user_id: targetId,
                 p_new_password: newPassword
             });
             if (error) throw error;
+            if ((data as any)?.error) throw new Error((data as any).error);
             return { success: true };
+        }
+
+        if (!email) {
+            throw new Error('Tài khoản này chưa có email để đặt lại mật khẩu.');
         }
 
         // Try RPC first
@@ -425,13 +442,16 @@ export const userService = {
 
         if (isHkd) {
             const token = localStorage.getItem('hkd_session_token') || '';
-            const { error } = await supabase.rpc('change_hkd_own_password', {
+            const { data, error } = await supabase.rpc('change_hkd_own_password', {
                 p_token: token,
                 p_old_password: oldPassword,
                 p_new_password: newPassword
             });
             if (error) {
                 throw new Error(error.message || 'Mật khẩu cũ không chính xác.');
+            }
+            if ((data as any)?.error) {
+                throw new Error((data as any).error);
             }
             return;
         }

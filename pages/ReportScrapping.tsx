@@ -13,7 +13,7 @@ import { useBranch } from '../contexts/BranchContext';
 import { DeleteIcon, PlusIcon, ExportIcon, EditIcon, ArrowsUpDownIcon, ArrowUpIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
 import { useNotification } from '../contexts/NotificationContext';
 import { formatDate, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
-import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
 import { RecordHistoryModal } from '../components/modals/RecordHistoryModal';
 
 // Confirmation Modal
@@ -70,16 +70,18 @@ const DetailModal = ({ item, onClose, onDeleteClick, canDelete }: { item: Scrapp
         return {
             code: item?.code,
             date: item?.scrapping_date,
-            items: item?.items.map(i => ({
-                name: i.product.name,
-                quantity: i.quantity,
-                price: i.quantity > 0 ? i.value / i.quantity : 0,
-                total: i.value,
+            items: (item?.items || []).map(i => ({
+                sku: i.product?.sku || '',
+                name: i.product?.name || '',
+                unit: i.product?.unit || '',
+                quantity: Number(i.quantity) || 0,
+                price: (Number(i.quantity) || 0) > 0 ? (Number(i.value) || 0) / Number(i.quantity) : 0,
+                total: Number(i.value) || 0,
                 notes: i.notes
             })),
             reason: item?.reason,
             summary: {
-                total: item?.total_value
+                total: Number(item?.total_value) || 0
             }
         };
     };
@@ -118,14 +120,14 @@ const DetailModal = ({ item, onClose, onDeleteClick, canDelete }: { item: Scrapp
                     <div className="space-y-3 mb-4">
                         <div className="grid grid-cols-3 gap-4 text-sm"><p className="text-gray-500">Mã phiếu:</p><p className="font-medium col-span-2">{item.code}</p></div>
                         <div className="grid grid-cols-3 gap-4 text-sm"><p className="text-gray-500">Ngày hủy:</p><p className="col-span-2">{formatDate(item.scrapping_date)}</p></div>
-                        <div className="grid grid-cols-3 gap-4 text-sm"><p className="text-gray-500">Người tạo:</p><p className="font-medium col-span-2">{item.creator_user}</p></div>
+                        <div className="grid grid-cols-3 gap-4 text-sm"><p className="text-gray-500">Người tạo:</p><p className="font-medium col-span-2">{item.creator_user || 'Hệ thống'}</p></div>
                         <div className="grid grid-cols-3 gap-4 text-sm"><p className="text-gray-500">Lý do:</p><p className="col-span-2">{item.reason}</p></div>
-                        <div className="grid grid-cols-3 gap-4 text-sm"><p className="text-gray-500">Tổng giá trị:</p><p className="font-semibold text-red-600 col-span-2 text-right tabular-nums">{item.total_value.toLocaleString('vi-VN')} ₫</p></div>
+                        <div className="grid grid-cols-3 gap-4 text-sm"><p className="text-gray-500">Tổng giá trị:</p><p className="font-semibold text-red-600 col-span-2 text-right tabular-nums">{(Number(item.total_value) || 0).toLocaleString('vi-VN')} ₫</p></div>
                     </div>
                     <div className="pt-4 border-t"><h4 className="font-semibold mb-2">Chi tiết sản phẩm hủy</h4>
                         <table className="w-full text-sm">
                             <thead className="bg-gray-50"><tr><th className="p-2 text-left">Sản phẩm</th><th className="p-2 text-right">Số lượng</th><th className="p-2 text-right">Giá trị</th><th className="p-2 text-left">Ghi chú</th></tr></thead>
-                            <tbody>{item.items.map(i => <tr key={i.id} className="border-b"><td className="p-2">{i.product.name}</td><td className="p-2 text-right tabular-nums">{i.quantity}</td><td className="p-2 text-right tabular-nums">{i.value.toLocaleString('vi-VN')}</td><td className="p-2">{i.notes}</td></tr>)}</tbody>
+                            <tbody>{(item.items || []).map(i => <tr key={i.id} className="border-b"><td className="p-2">{i.product?.name || ''}</td><td className="p-2 text-right tabular-nums">{i.quantity}</td><td className="p-2 text-right tabular-nums">{(Number(i.value) || 0).toLocaleString('vi-VN')}</td><td className="p-2">{i.notes}</td></tr>)}</tbody>
                         </table>
                     </div>
                 </div>
@@ -208,7 +210,8 @@ const ReportScrapping: React.FC = () => {
         try {
             setLoading(true);
             const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'warehouse');
-            const data = await orderService.getScrappingVouchers(selectedFacilityId || undefined, employeeIdFilter);
+            const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
+            const data = await orderService.getScrappingVouchers(scopedFacility, employeeIdFilter);
             setVouchers(data as any[]);
 
             if (actionParam === 'view' && voucherIdParam) {
@@ -250,7 +253,8 @@ const ReportScrapping: React.FC = () => {
         const term = searchTerm.toLowerCase();
         sortableItems = sortableItems.filter(item =>
             (item.code || '').toLowerCase().includes(term) ||
-            (item.reason || '').toLowerCase().includes(term)
+            (item.reason || '').toLowerCase().includes(term) ||
+            (item.creator_user || '').toLowerCase().includes(term)
         );
 
         if (sortConfig) {
@@ -317,9 +321,10 @@ const ReportScrapping: React.FC = () => {
     const renderCell = (item: ScrappingVoucher, columnKey: string) => {
         switch (columnKey) {
             case 'code': return <span className="font-medium text-gray-900">{item.code}</span>;
-            case 'total_value': return <div className="font-medium text-red-600 text-right tabular-nums">{item.total_value.toLocaleString('vi-VN')} ₫</div>;
+            case 'total_value': return <div className="font-medium text-red-600 text-right tabular-nums">{(Number(item.total_value) || 0).toLocaleString('vi-VN')} ₫</div>;
             case 'scrapping_date': return formatDate(item.scrapping_date);
-            default: const value = item[columnKey as keyof ScrappingVoucher]; return String(value);
+            case 'creator_user': return item.creator_user || 'Hệ thống';
+            default: const value = item[columnKey as keyof ScrappingVoucher]; return value !== null && value !== undefined ? String(value) : '';
         }
     };
 
@@ -399,11 +404,11 @@ const ReportScrapping: React.FC = () => {
                         <div className="flex justify-between items-start text-sm">
                             <div className="pr-2">
                                 <p className="font-semibold text-gray-800 leading-tight">{item.code}</p>
-                                <p className="text-xs text-gray-500 mt-0.5">{item.creator_user}</p>
+                                <p className="text-xs text-gray-500 mt-0.5">{item.creator_user || 'Hệ thống'}</p>
                             </div>
                             <div className="text-right">
                                 <p className="font-bold whitespace-nowrap text-red-600">
-                                    - {item.total_value.toLocaleString('vi-VN')} ₫
+                                    - {(Number(item.total_value) || 0).toLocaleString('vi-VN')} ₫
                                 </p>
                                 <p className="text-xs text-gray-500 mt-1">{item.reason}</p>
                             </div>

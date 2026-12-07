@@ -10,6 +10,7 @@ import { useNotification } from '../contexts/NotificationContext';
 import { useBranch } from '../contexts/BranchContext';
 import { excelUtils } from '../src/utils/excelUtils';
 import { getTimeFilterDateRange } from '../src/utils/dateUtils';
+import { resolveScopedFacilityId } from '../src/utils/rbac';
 import ProductMovementModal from '../components/modals/ProductMovementModal';
 
 const allColumns = [
@@ -62,10 +63,11 @@ const ReportInventorySummary: React.FC = () => {
     const fetchReport = async () => {
         try {
             setLoading(true);
+            const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
             const data = await productService.getInventorySummaryReport(
                 dateRange.from,
                 dateRange.to,
-                selectedFacilityId || undefined
+                scopedFacility
             );
             setReportData(data);
         } catch (error) {

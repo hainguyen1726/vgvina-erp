@@ -5,6 +5,7 @@ import { BellIcon, ChevronDownIcon, MapPinIcon } from '../icons/Icons';
 import { useBranch } from '../../contexts/BranchContext';
 import { supabase } from '../../src/supabaseClient';
 import { isHkdSite } from '../../src/utils/tenant';
+import { isAdminUser } from '../../src/utils/rbac';
 
 interface HeaderProps {
   isSidebarCollapsed?: boolean;
@@ -21,7 +22,7 @@ const Header: React.FC<HeaderProps> = ({ isSidebarCollapsed = false }) => {
   ]; */
 
   // We need to access currentUser before defining menuItems if we want to filter it.
-  const { selectedBranch, setSelectedBranch, availableBranches, currentUser } = useBranch();
+  const { selectedBranch, setSelectedBranch, availableBranches, currentUser, can } = useBranch();
 
   const menuItems = [
     { name: Page.Dashboard, path: '/dashboard' },
@@ -42,10 +43,13 @@ const Header: React.FC<HeaderProps> = ({ isSidebarCollapsed = false }) => {
   const [lastScrollY, setLastScrollY] = useState(0);
 
   const canViewAdmin =
-    currentUser?.is_admin === true ||
-    currentUser?.role?.toLowerCase() === 'admin' ||
-    currentUser?.role === 'Admin' ||
-    currentUser?.role === 'Quản trị viên';
+    isAdminUser(currentUser) ||
+    can('accounts', 'view') ||
+    can('categories', 'view') ||
+    can('partners', 'edit') ||
+    can('facilities', 'view') ||
+    can('users', 'view') ||
+    can('audit_logs', 'view');
 
   // Show Quản trị menu for admin users
   if (canViewAdmin) {
@@ -186,13 +190,15 @@ const Header: React.FC<HeaderProps> = ({ isSidebarCollapsed = false }) => {
             )}
           </div>
 
-          <Link
-            to="/canh-bao-no"
-            title="Cảnh báo công nợ"
-            className="relative hidden md:block p-2 text-white/80 rounded-full hover:bg-white/10 hover:text-white focus:outline-none"
-          >
-            <BellIcon />
-          </Link>
+          {can('debt', 'view') && (
+            <Link
+              to="/canh-bao-no"
+              title="Cảnh báo công nợ"
+              className="relative hidden md:block p-2 text-white/80 rounded-full hover:bg-white/10 hover:text-white focus:outline-none"
+            >
+              <BellIcon />
+            </Link>
+          )}
 
           <div className="relative md:hidden" ref={userDropdownRef}>
             <button onClick={() => setIsUserDropdownOpen(!isUserDropdownOpen)} className="flex items-center focus:outline-none rounded-full p-0.5 hover:bg-white/10">

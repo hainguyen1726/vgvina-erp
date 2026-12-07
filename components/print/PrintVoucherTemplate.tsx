@@ -6,15 +6,17 @@ import { getCompanyInfo } from '../../src/utils/companyInfo';
 interface VoucherData {
     code?: string;
     date: string;
-    partner?: { name: string; address?: string; phone?: string; taxCode?: string };
+    partner?: { name: string; address?: string; phone?: string; taxCode?: string; type?: PartnerType | string };
     assignedUser?: string;
     account?: string; // Payment account name
     items?: any[];
     summary?: {
+        subtotal?: number;
         total: number;
-        discount: number;
-        paid: number;
-        remaining: number;
+        discount?: number;
+        returnFee?: number;
+        paid?: number;
+        remaining?: number;
     };
     notes?: string;
     // For specific types
@@ -97,13 +99,22 @@ const PrintVoucherTemplate: React.FC<PrintVoucherTemplateProps> = ({ voucherType
                         {data.partner.phone && <p>Điện thoại: {data.partner.phone}</p>}
                     </div>
                     <div className="text-right flex flex-col items-end gap-1 font-bold">
-                        <div className="flex gap-4 w-64"><span className="text-left w-32">Nợ đầu kỳ:</span> <span className="flex-1 text-right">{formatCurrency(data.summary.openingRemaining)}</span></div>
-                        <div className="flex gap-4 w-64">
-                            <span className="text-left w-32">Phát sinh:</span> 
-                            <span className="flex-1 text-right text-red-600">+{formatCurrency(data.summary.totalIn)}</span>
-                            <span className="flex-1 text-right text-green-600">-{formatCurrency(data.summary.totalOut)}</span>
+                        <div className="flex justify-between gap-4 min-w-[280px]">
+                            <span className="text-left">Nợ đầu kỳ:</span>
+                            <span className="text-right">{formatCurrency(data.summary.openingRemaining)}</span>
                         </div>
-                        <div className="flex gap-4 w-64"><span className="text-left w-32">Nợ cuối kỳ:</span> <span className="flex-1 text-right text-lg text-blue-600">{formatCurrency(data.summary.closingRemaining)}</span></div>
+                        <div className="flex justify-between gap-4 min-w-[280px]">
+                            <span className="text-left">Phát sinh tăng (Nợ):</span>
+                            <span className="text-right text-red-600">+{formatCurrency(data.summary.totalIn)}</span>
+                        </div>
+                        <div className="flex justify-between gap-4 min-w-[280px]">
+                            <span className="text-left">Phát sinh giảm (Có):</span>
+                            <span className="text-right text-green-600">-{formatCurrency(data.summary.totalOut)}</span>
+                        </div>
+                        <div className="flex justify-between gap-4 min-w-[280px] border-t border-gray-300 pt-1">
+                            <span className="text-left">Nợ cuối kỳ:</span>
+                            <span className="text-right text-lg text-blue-600">{formatCurrency(data.summary.closingRemaining)}</span>
+                        </div>
                     </div>
                 </div>
 
@@ -289,6 +300,33 @@ const PrintVoucherTemplate: React.FC<PrintVoucherTemplateProps> = ({ voucherType
     }
 
     // Default Template for other vouchers
+    const itemsSubtotal = Array.isArray(data.items) && data.items.length > 0
+        ? (typeof data.summary?.subtotal === 'number'
+            ? data.summary.subtotal
+            : data.items.reduce((sum: number, item: any) => sum + (Number(item.total) || 0), 0))
+        : 0;
+    const discountAmount = Number(data.summary?.discount) || 0;
+    const returnFeeAmount = Number(data.summary?.returnFee) || 0;
+    const finalTotalAmount = typeof data.summary?.total === 'number'
+        ? data.summary.total
+        : Math.max(0, itemsSubtotal - discountAmount - returnFeeAmount);
+    const hasSummaryAdjustments = discountAmount > 0 || returnFeeAmount > 0;
+    const isPaymentOrderVoucher = voucherType === 'delivery-note' || voucherType === 'purchase-order';
+    const hasPaymentBreakdown = isPaymentOrderVoucher && data.summary && (
+        typeof data.summary.paid === 'number' || typeof data.summary.remaining === 'number'
+    );
+    const isSupplierPartner =
+        voucherType === 'purchase-order' ||
+        data.partner?.type === PartnerType.SUPPLIER ||
+        data.partner?.type === 'SUPPLIER';
+    const partnerLabel = voucherType === 'income-expense-voucher'
+        ? (data.type === TransactionType.INCOME ? 'Họ và tên người nộp:' : 'Họ và tên người nhận:')
+        : (isSupplierPartner ? 'Nhà cung cấp:' : 'Khách hàng:');
+    const labelColClass = voucherType === 'income-expense-voucher' ? 'w-44 shrink-0 font-bold' : 'w-32 shrink-0 font-bold';
+    const wordsBaseAmount = typeof data.amount === 'number' && (!data.items || data.items.length === 0)
+        ? data.amount
+        : finalTotalAmount;
+
     return (
         <div className="print-container leading-relaxed text-sm text-black" style={{ fontFamily: '"Times New Roman", Times, serif' }}>
 
@@ -317,53 +355,60 @@ const PrintVoucherTemplate: React.FC<PrintVoucherTemplateProps> = ({ voucherType
             <div className="mb-4 space-y-1">
                 {data.partner && (
                     <div className="flex">
-                        <span className="w-32 font-bold">{voucherType === 'purchase-order' ? 'Nhà cung cấp:' : 'Khách hàng:'}</span>
+                        <span className={labelColClass}>{partnerLabel}</span>
                         <span>{data.partner.name}</span>
                     </div>
                 )}
                 {data.partner?.address && (
                     <div className="flex">
-                        <span className="w-32 font-bold">Địa chỉ:</span>
+                        <span className={labelColClass}>Địa chỉ:</span>
                         <span>{data.partner.address}</span>
                     </div>
                 )}
                 {data.partner?.phone && (
                     <div className="flex">
-                        <span className="w-32 font-bold">Điện thoại:</span>
+                        <span className={labelColClass}>Điện thoại:</span>
                         <span>{data.partner.phone}</span>
                     </div>
                 )}
 
                 {data.reason && (
                     <div className="flex">
-                        <span className="w-32 font-bold">Lý do:</span>
+                        <span className={labelColClass}>Lý do:</span>
                         <span>{data.reason}</span>
+                    </div>
+                )}
+
+                {data.account && (
+                    <div className="flex">
+                        <span className={labelColClass}>Tài khoản:</span>
+                        <span>{data.account}</span>
                     </div>
                 )}
 
                 {data.warehouse && (
                     <div className="flex">
-                        <span className="w-32 font-bold">Kho xuất:</span>
+                        <span className={labelColClass}>Kho xuất:</span>
                         <span>{data.warehouse}</span>
                     </div>
                 )}
                 {data.toWarehouse && (
                     <div className="flex">
-                        <span className="w-32 font-bold">Kho nhập:</span>
+                        <span className={labelColClass}>Kho nhập:</span>
                         <span>{data.toWarehouse}</span>
                     </div>
                 )}
 
                 {data.notes && (
                     <div className="flex">
-                        <span className="w-32 font-bold">Ghi chú:</span>
+                        <span className={labelColClass}>Ghi chú:</span>
                         <span>{data.notes}</span>
                     </div>
                 )}
 
                 {data.facility && (
                     <div className="flex">
-                        <span className="w-32 font-bold">Chi nhánh:</span>
+                        <span className={labelColClass}>Chi nhánh:</span>
                         <span>{data.facility}</span>
                     </div>
                 )}
@@ -402,16 +447,48 @@ const PrintVoucherTemplate: React.FC<PrintVoucherTemplateProps> = ({ voucherType
                         ))}
                     </tbody>
                     <tfoot>
+                        {hasSummaryAdjustments && (
+                            <tr>
+                                <td colSpan={6} className="border border-black p-1.5 text-right font-semibold">Cộng tiền hàng:</td>
+                                <td className="border border-black p-1.5 text-right font-semibold">{formatCurrency(itemsSubtotal)}</td>
+                            </tr>
+                        )}
+                        {discountAmount > 0 && (
+                            <tr>
+                                <td colSpan={6} className="border border-black p-1.5 text-right">Chiết khấu / Giảm giá:</td>
+                                <td className="border border-black p-1.5 text-right">-{formatCurrency(discountAmount)}</td>
+                            </tr>
+                        )}
+                        {returnFeeAmount > 0 && (
+                            <tr>
+                                <td colSpan={6} className="border border-black p-1.5 text-right">Phí trả hàng:</td>
+                                <td className="border border-black p-1.5 text-right">-{formatCurrency(returnFeeAmount)}</td>
+                            </tr>
+                        )}
                         <tr className="font-bold">
-                            <td colSpan={6} className="border border-black p-1.5 text-right">Tổng cộng:</td>
-                            <td className="border border-black p-1.5 text-right">{formatCurrency(data.summary?.total || 0)}</td>
+                            <td colSpan={6} className="border border-black p-1.5 text-right">
+                                {hasSummaryAdjustments || isPaymentOrderVoucher ? 'Tổng thanh toán:' : 'Tổng cộng:'}
+                            </td>
+                            <td className="border border-black p-1.5 text-right">{formatCurrency(finalTotalAmount)}</td>
                         </tr>
+                        {hasPaymentBreakdown && (
+                            <>
+                                <tr>
+                                    <td colSpan={6} className="border border-black p-1.5 text-right">Đã thanh toán:</td>
+                                    <td className="border border-black p-1.5 text-right">{formatCurrency(data.summary?.paid || 0)}</td>
+                                </tr>
+                                <tr className="font-bold">
+                                    <td colSpan={6} className="border border-black p-1.5 text-right">Còn lại:</td>
+                                    <td className="border border-black p-1.5 text-right">{formatCurrency(data.summary?.remaining || 0)}</td>
+                                </tr>
+                            </>
+                        )}
                     </tfoot>
                 </table>
             )}
 
             {/* Summary for non-item vouchers like simple Income/Expense */}
-            {(!data.items || data.items.length === 0) && data.amount && (
+            {(!data.items || data.items.length === 0) && typeof data.amount === 'number' && (
                 <div className="mb-4 font-bold text-lg">
                     Số tiền: {formatCurrency(data.amount)}
                 </div>
@@ -419,7 +496,7 @@ const PrintVoucherTemplate: React.FC<PrintVoucherTemplateProps> = ({ voucherType
 
             {/* Text amount */}
             <div className="mb-4 italic">
-                (Bằng chữ: {numberToWords(data.amount || data.summary?.total || 0)})
+                (Bằng chữ: {numberToWords(wordsBaseAmount)})
             </div>
 
             {/* Default Bank Account For Delivery Note */}
@@ -441,32 +518,62 @@ const PrintVoucherTemplate: React.FC<PrintVoucherTemplateProps> = ({ voucherType
                 </div>
             )}
 
-            <div className={`flex ${voucherType === 'delivery-note' ? 'justify-around' : 'justify-between'} text-center mt-4 break-inside-avoid`}>
-                <div className={voucherType === 'delivery-note' ? 'w-1/2' : 'w-1/4'}>
-                    <p className="font-bold">{voucherType === 'delivery-note' ? 'Người bán hàng' : 'Người lập phiếu'}</p>
-                    <p className="italic text-xs">(Ký, họ tên)</p>
-                    <div className="h-16"></div>
+            {voucherType === 'income-expense-voucher' ? (
+                <div className="flex justify-between text-center mt-4 break-inside-avoid">
+                    <div className="w-1/5">
+                        <p className="font-bold">Người lập phiếu</p>
+                        <p className="italic text-xs">(Ký, họ tên)</p>
+                        <div className="h-16"></div>
+                    </div>
+                    <div className="w-1/5">
+                        <p className="font-bold">{data.type === TransactionType.INCOME ? 'Người nộp tiền' : 'Người nhận tiền'}</p>
+                        <p className="italic text-xs">(Ký, họ tên)</p>
+                        <div className="h-16"></div>
+                    </div>
+                    <div className="w-1/5">
+                        <p className="font-bold">Thủ quỹ</p>
+                        <p className="italic text-xs">(Ký, họ tên)</p>
+                        <div className="h-16"></div>
+                    </div>
+                    <div className="w-1/5">
+                        <p className="font-bold">Kế toán trưởng</p>
+                        <p className="italic text-xs">(Ký, họ tên)</p>
+                        <div className="h-16"></div>
+                    </div>
+                    <div className="w-1/5">
+                        <p className="font-bold">Giám đốc</p>
+                        <p className="italic text-xs">(Ký, họ tên, đóng dấu)</p>
+                        <div className="h-16"></div>
+                    </div>
                 </div>
-                <div className={voucherType === 'delivery-note' ? 'w-1/2' : 'w-1/4'}>
-                    <p className="font-bold">{voucherType === 'delivery-note' ? 'Người nhận hàng' : 'Người giao hàng'}</p>
-                    <p className="italic text-xs">(Ký, họ tên)</p>
-                    <div className="h-16"></div>
+            ) : (
+                <div className={`flex ${voucherType === 'delivery-note' ? 'justify-around' : 'justify-between'} text-center mt-4 break-inside-avoid`}>
+                    <div className={voucherType === 'delivery-note' ? 'w-1/2' : 'w-1/4'}>
+                        <p className="font-bold">{voucherType === 'delivery-note' ? 'Người bán hàng' : 'Người lập phiếu'}</p>
+                        <p className="italic text-xs">(Ký, họ tên)</p>
+                        <div className="h-16"></div>
+                    </div>
+                    <div className={voucherType === 'delivery-note' ? 'w-1/2' : 'w-1/4'}>
+                        <p className="font-bold">{voucherType === 'delivery-note' ? 'Người nhận hàng' : 'Người giao hàng'}</p>
+                        <p className="italic text-xs">(Ký, họ tên)</p>
+                        <div className="h-16"></div>
+                    </div>
+                    {voucherType !== 'delivery-note' && (
+                        <>
+                            <div className="w-1/4">
+                                <p className="font-bold">Thủ kho</p>
+                                <p className="italic text-xs">(Ký, họ tên)</p>
+                                <div className="h-16"></div>
+                            </div>
+                            <div className="w-1/4">
+                                <p className="font-bold">Giám đốc</p>
+                                <p className="italic text-xs">(Ký, họ tên)</p>
+                                <div className="h-16"></div>
+                            </div>
+                        </>
+                    )}
                 </div>
-                {voucherType !== 'delivery-note' && (
-                    <>
-                        <div className="w-1/4">
-                            <p className="font-bold">Thủ kho</p>
-                            <p className="italic text-xs">(Ký, họ tên)</p>
-                            <div className="h-16"></div>
-                        </div>
-                        <div className="w-1/4">
-                            <p className="font-bold">Giám đốc</p>
-                            <p className="italic text-xs">(Ký, họ tên)</p>
-                            <div className="h-16"></div>
-                        </div>
-                    </>
-                )}
-            </div>
+            )}
             <PrintFooter />
         </div>
     );

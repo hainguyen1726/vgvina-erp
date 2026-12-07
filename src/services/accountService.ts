@@ -130,10 +130,12 @@ export const accountService = {
     },
 
     async createAccount(account: Omit<AdminAccount, 'id'>) {
+        const openingBalance = Number(account.balance) || 0;
         const payload: any = {
             name: account.name,
             type: account.type === 'Tiền mặt' ? 'CASH' : (account.type === 'Thẻ tín dụng' ? 'CREDIT' : 'BANK'),
-            balance: account.balance,
+            balance: openingBalance,
+            initial_balance: (account.name === 'TK KN' || account.name === 'TK Nợ NCC') ? 0 : openingBalance,
             details: account.notes,
             bank_name: account.bank_name,
             account_number: account.account_number,
@@ -160,6 +162,19 @@ export const accountService = {
             account_number: updates.account_number,
             account_holder: updates.account_holder
         };
+
+        if (updates.balance !== undefined) {
+            const { data: existing, error: fetchErr } = await supabase
+                .from('vgvina_accounts')
+                .select('name, balance, initial_balance')
+                .eq('id', id)
+                .maybeSingle();
+            if (fetchErr) throw fetchErr;
+            if (existing && existing.name !== 'TK KN' && existing.name !== 'TK Nợ NCC') {
+                const delta = Number(updates.balance) - Number(existing.balance || 0);
+                payload.initial_balance = Number(existing.initial_balance || 0) + delta;
+            }
+        }
 
         const { data, error } = await supabase
             .from('vgvina_accounts')
@@ -195,7 +210,7 @@ export const accountService = {
     async recalculateAccountBalance(accountId: string): Promise<number> {
         const { data: accountData, error: accError } = await supabase
             .from('vgvina_accounts')
-            .select('name, balance')
+            .select('id, name, balance, initial_balance')
             .eq('id', accountId)
             .single();
 
@@ -208,7 +223,8 @@ export const accountService = {
             const total = partners
                 .filter(p => p.type === 'CUSTOMER')
                 .reduce((s, p) => s + (Number(p.totalBalance) || 0), 0);
-            await supabase.from('vgvina_accounts').update({ balance: total }).eq('id', accountId);
+            const { error } = await supabase.from('vgvina_accounts').update({ balance: total }).eq('id', accountId);
+            if (error) throw error;
             return total;
         }
 
@@ -218,52 +234,77 @@ export const accountService = {
                 .filter(p => p.type === 'SUPPLIER')
                 .reduce((s, p) => s + (Number(p.totalBalance) || 0), 0);
             const bal = -total;
-            await supabase.from('vgvina_accounts').update({ balance: bal }).eq('id', accountId);
+            const { error } = await supabase.from('vgvina_accounts').update({ balance: bal }).eq('id', accountId);
+            if (error) throw error;
             return bal;
         }
 
         const txns = await fetchAllRows<any>((from, to) =>
             supabase
                 .from('vgvina_financial_transactions')
-                .select('amount, type')
+                .select('id, amount, type')
                 .eq('account_id', accountId)
                 .order('id', { ascending: true })
                 .range(from, to)
         );
 
-        const totalIn = (txns || []).reduce((sum: any, t: any) => t.type === 'INCOME' ? sum + Number(t.amount) : sum, 0);
-        const totalOut = (txns || []).reduce((sum: any, t: any) => t.type === 'EXPENSE' ? sum + Number(t.amount) : sum, 0);
+        const totalIn = (txns || []).reduce((sum: number, t: any) => t.type === 'INCOME' ? sum + Number(t.amount) : sum, 0);
+        const totalOut = (txns || []).reduce((sum: number, t: any) => t.type === 'EXPENSE' ? sum + Number(t.amount) : sum, 0);
 
         const netChange = totalIn - totalOut;
-        const initialBalance = Number(accountData?.balance || 0) - netChange;
-        const computedBalance = initialBalance + netChange;
+        const anchoredInitial =
+            accountData?.initial_balance !== undefined && accountData?.initial_balance !== null
+                ? Number(accountData.initial_balance)
+                : (Number(accountData?.balance || 0) - netChange);
+        const computedBalance = anchoredInitial + netChange;
 
-        await supabase
+        const { error: updError } = await supabase
             .from('vgvina_accounts')
             .update({ balance: computedBalance })
             .eq('id', accountId);
+        if (updError) throw updError;
 
         return computedBalance;
     },
 
     async syncDebtAccountsBalance(): Promise<{ recBalance: number; nccBalance: number }> {
-        const { data: accounts } = await supabase
+        const { data: accounts, error: accErr } = await supabase
             .from('vgvina_accounts')
             .select('id, name')
             .in('name', ['TK KN', 'TK Nợ NCC']);
+        if (accErr) throw accErr;
 
         const tkKn = accounts?.find(a => a.name === 'TK KN');
         const tkNcc = accounts?.find(a => a.name === 'TK Nợ NCC');
+        if (!tkKn && !tkNcc) {
+            return { recBalance: 0, nccBalance: 0 };
+        }
 
-        let recBalance = 0;
-        let nccBalance = 0;
+        // Single-pass partner balance fetch instead of fetching ~11,000 rows twice
+        const partners = await partnerService.getPartners();
+        const recBalance = partners
+            .filter(p => p.type === 'CUSTOMER')
+            .reduce((s, p) => s + (Number(p.totalBalance) || 0), 0);
+        const nccBalance = -partners
+            .filter(p => p.type === 'SUPPLIER')
+            .reduce((s, p) => s + (Number(p.totalBalance) || 0), 0);
 
+        const updates: PromiseLike<any>[] = [];
         if (tkKn) {
-            recBalance = await this.recalculateAccountBalance(tkKn.id);
+            updates.push(
+                supabase.from('vgvina_accounts').update({ balance: recBalance }).eq('id', tkKn.id).then(res => {
+                    if (res.error) throw res.error;
+                })
+            );
         }
         if (tkNcc) {
-            nccBalance = await this.recalculateAccountBalance(tkNcc.id);
+            updates.push(
+                supabase.from('vgvina_accounts').update({ balance: nccBalance }).eq('id', tkNcc.id).then(res => {
+                    if (res.error) throw res.error;
+                })
+            );
         }
+        await Promise.all(updates);
 
         return { recBalance, nccBalance };
     },

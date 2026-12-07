@@ -51,7 +51,55 @@ export const BranchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   useEffect(() => {
     fetchData();
 
-    if (isHkdSite()) return;
+    if (isHkdSite()) {
+      let lastVerifiedAt = Date.now();
+      let verifying = false;
+
+      const checkHkdSessionHeartbeat = async () => {
+        if (verifying) return;
+        const now = Date.now();
+        if (now - lastVerifiedAt < 30_000) return;
+        const token = localStorage.getItem('hkd_session_token');
+        if (!token) {
+          setCurrentUser(null);
+          return;
+        }
+        verifying = true;
+        lastVerifiedAt = now;
+        try {
+          const { data: sessionUser, error: sessionError } = await supabase
+            .rpc('verify_hkd_session', { p_token: token });
+          if (sessionError || !sessionUser || (sessionUser as any).error) {
+            localStorage.removeItem('hkd_session_token');
+            localStorage.removeItem('hkd_user');
+            setCurrentUser(null);
+            if (window.location.pathname !== '/login') {
+              window.location.href = '/login';
+            }
+          }
+        } catch {
+          // Ignore transient network errors so offline hiccups do not force logout
+        } finally {
+          verifying = false;
+        }
+      };
+
+      const onFocus = () => checkHkdSessionHeartbeat();
+      const onVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          checkHkdSessionHeartbeat();
+        }
+      };
+      window.addEventListener('focus', onFocus);
+      document.addEventListener('visibilitychange', onVisibility);
+      const interval = setInterval(checkHkdSessionHeartbeat, 2 * 60 * 1000);
+
+      return () => {
+        window.removeEventListener('focus', onFocus);
+        document.removeEventListener('visibilitychange', onVisibility);
+        clearInterval(interval);
+      };
+    }
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
       if (event === 'SIGNED_OUT') {

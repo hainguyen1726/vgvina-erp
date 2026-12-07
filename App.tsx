@@ -10,7 +10,7 @@ import { NotificationProvider } from './contexts/NotificationContext';
 import Notification from './components/ui/Notification';
 import ErrorBoundary from './components/ui/ErrorBoundary';
 import { isHkdSite } from './src/utils/tenant';
-import { isAdminUser, hasAnyCreateVoucherPermission } from './src/utils/rbac';
+import { isAdminUser, hasAnyCreateVoucherPermission, hasAnyReportPermission } from './src/utils/rbac';
 
 const Dashboard = React.lazy(() => import('./pages/Dashboard'));
 
@@ -131,6 +131,82 @@ const RequirePermission = ({ module, action = 'view', children }: { module: stri
   }
 
   return children;
+};
+
+const RequireAnyPermission = ({ modules, action = 'view', children }: { modules: string[]; action?: string; children: React.ReactElement }) => {
+  const { currentUser, can, loading } = useBranch();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
+          <p className="text-gray-600">Đang kiểm tra quyền truy cập...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) return <Navigate to="/login" replace />;
+
+  if (!modules.some((m) => can(m, action))) {
+    console.warn(`[RequireAnyPermission] Access denied for [${modules.join(', ')}]:${action} - redirecting to dashboard`);
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  return children;
+};
+
+const RequireAnyReportPermission = ({ children }: { children: React.ReactElement }) => {
+  const { currentUser, loading } = useBranch();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
+          <p className="text-gray-600">Đang kiểm tra quyền truy cập...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) return <Navigate to="/login" replace />;
+
+  if (!hasAnyReportPermission(currentUser)) {
+    console.warn('[RequireAnyReportPermission] Access denied - redirecting to dashboard');
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  return children;
+};
+
+const ADMIN_DELEGABLE_MODULES = ['accounts', 'categories', 'partners', 'users', 'facilities', 'audit_logs'];
+
+const RequireAdminOrPermission = ({ module, action = 'view', anyAdminSection = false, children }: { module?: string; action?: string; anyAdminSection?: boolean; children: React.ReactElement }) => {
+  const { currentUser, can, loading } = useBranch();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
+          <p className="text-gray-600">Đang kiểm tra quyền truy cập...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) return <Navigate to="/login" replace />;
+
+  if (isAdminUser(currentUser)) return children;
+  if (module && can(module, action)) return children;
+  if (anyAdminSection && ADMIN_DELEGABLE_MODULES.some((m) => can(m, m === 'partners' ? 'edit' : 'view'))) {
+    return children;
+  }
+
+  console.warn('[RequireAdminOrPermission] Access denied - redirecting to dashboard');
+  return <Navigate to="/dashboard" replace />;
 };
 
 // Protected routes wrapper
@@ -256,7 +332,7 @@ const App: React.FC = () => {
       document.title = 'VGVINA';
       let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement;
       if (link) {
-        link.href = '/favicon.ico';
+        link.href = '/favicon_vg.jpg';
       }
     }
   }, []);
@@ -290,16 +366,16 @@ const App: React.FC = () => {
                             <Route path="/canh-bao-no" element={<RequirePermission module="debt"><DebtWarning /></RequirePermission>} />
                             <Route path="/doi-tac" element={<RequirePermission module="partners"><Partners /></RequirePermission>} />
 
-                            <Route path="/bao-cao" element={<RequirePermission module="reports"><ReportsLanding /></RequirePermission>} />
-                            <Route path="/bao-cao/xuat-nhap" element={<RequirePermission module="reports"><SalesOrders /></RequirePermission>} />
+                            <Route path="/bao-cao" element={<RequireAnyReportPermission><ReportsLanding /></RequireAnyReportPermission>} />
+                            <Route path="/bao-cao/xuat-nhap" element={<RequireAnyPermission modules={['sales_orders', 'purchase_orders', 'reports']}><SalesOrders /></RequireAnyPermission>} />
                             <Route path="/bao-cao/ton-kho" element={<RequirePermission module="inventory"><Warehouse /></RequirePermission>} />
-                            <Route path="/bao-cao/ban-hang-hang-hoa" element={<RequirePermission module="reports"><ReportProductSales /></RequirePermission>} />
+                            <Route path="/bao-cao/ban-hang-hang-hoa" element={<RequireAnyPermission modules={['sales_orders', 'reports']}><ReportProductSales /></RequireAnyPermission>} />
                             <Route path="/bao-cao/xuat-nhap-ton" element={<RequirePermission module="inventory"><ReportInventorySummary /></RequirePermission>} />
                             <Route path="/bao-cao/chuyen-kho" element={<RequirePermission module="inventory"><ReportInternalTransfer /></RequirePermission>} />
                             <Route path="/bao-cao/thu-chi-hang-muc" element={<RequirePermission module="financial_transactions"><ReportIncomeExpenseCategory /></RequirePermission>} />
                             <Route path="/bao-cao/thu-chi-doi-tuong" element={<RequirePermission module="financial_transactions"><ReportIncomeExpensePartner /></RequirePermission>} />
                             <Route path="/bao-cao/trung-lap" element={<RequirePermission module="financial_transactions"><ReportDuplicates /></RequirePermission>} />
-                            <Route path="/bao-cao/tra-hang" element={<RequirePermission module="reports"><Returns /></RequirePermission>} />
+                            <Route path="/bao-cao/tra-hang" element={<RequireAnyPermission modules={['sales_orders', 'purchase_orders', 'reports']}><Returns /></RequireAnyPermission>} />
                             <Route path="/bao-cao/so-chi-tiet-cong-no" element={<RequirePermission module="debt"><PartnerStatement /></RequirePermission>} />
                             <Route path="/bao-cao/huy-hang" element={<RequirePermission module="inventory"><ReportScrapping /></RequirePermission>} />
                             <Route path="/bao-cao-cong-no" element={<RequirePermission module="debt"><DebtAgingReport /></RequirePermission>} />
@@ -307,17 +383,17 @@ const App: React.FC = () => {
                             <Route path="/profile" element={<UserProfile />} />
                             <Route path="/more" element={<More />} />
 
-                            {/* Application of Admin Protection */}
-                            <Route path="/admin" element={<RequireAdmin><Admin /></RequireAdmin>} />
-                            <Route path="/admin/tai-khoan" element={<RequireAdmin><AdminAccounts /></RequireAdmin>} />
-                            <Route path="/admin/tai-khoan/:accountId" element={<RequireAdmin><AdminAccountDetail /></RequireAdmin>} />
-                            <Route path="/admin/hang-muc" element={<RequireAdmin><AdminCategories /></RequireAdmin>} />
-                            <Route path="/admin/danh-muc-san-pham" element={<RequireAdmin><AdminProductCategories /></RequireAdmin>} />
-                            <Route path="/admin/doi-tuong" element={<RequireAdmin><AdminPartners /></RequireAdmin>} />
-                            <Route path="/admin/thanh-vien" element={<RequireAdmin><Users /></RequireAdmin>} />
-                            <Route path="/admin/history" element={<RequireAdmin><AdminHistory /></RequireAdmin>} />
+                            {/* Application of Admin & Delegated RBAC Protection */}
+                            <Route path="/admin" element={<RequireAdminOrPermission anyAdminSection><Admin /></RequireAdminOrPermission>} />
+                            <Route path="/admin/tai-khoan" element={<RequireAdminOrPermission module="accounts"><AdminAccounts /></RequireAdminOrPermission>} />
+                            <Route path="/admin/tai-khoan/:accountId" element={<RequireAdminOrPermission module="accounts"><AdminAccountDetail /></RequireAdminOrPermission>} />
+                            <Route path="/admin/hang-muc" element={<RequireAdminOrPermission module="categories"><AdminCategories /></RequireAdminOrPermission>} />
+                            <Route path="/admin/danh-muc-san-pham" element={<RequireAdminOrPermission module="categories"><AdminProductCategories /></RequireAdminOrPermission>} />
+                            <Route path="/admin/doi-tuong" element={<RequireAdminOrPermission module="partners" action="edit"><AdminPartners /></RequireAdminOrPermission>} />
+                            <Route path="/admin/thanh-vien" element={<RequireAdminOrPermission module="users"><Users /></RequireAdminOrPermission>} />
+                            <Route path="/admin/history" element={<RequireAdminOrPermission module="audit_logs"><AdminHistory /></RequireAdminOrPermission>} />
                             <Route path="/admin/roles" element={<RequireAdmin><AdminRoles /></RequireAdmin>} />
-                            <Route path="/admin/chi-nhanh" element={<RequireAdmin><AdminFacilities /></RequireAdmin>} />
+                            <Route path="/admin/chi-nhanh" element={<RequireAdminOrPermission module="facilities"><AdminFacilities /></RequireAdminOrPermission>} />
 
                             <Route path="*" element={<Navigate to="/dashboard" replace />} />
                           </Routes>

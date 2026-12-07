@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD, toVnStartOfDay, toVnEndOfDay } from '../src/utils/dateUtils';
-import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
+import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import { useLocation, Link, useNavigate } from 'react-router-dom';
 import FilterBar from '../components/ui/FilterBar';
 import SummaryCard from '../components/ui/SummaryCard';
@@ -41,7 +42,7 @@ const getStatusBadge = (status: DebtStatus) => {
 
 // Modal Component for Debt Details
 const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: DebtType | null, onClose: () => void, onEditClick: (item: DebtType) => void, onDeleteClick: (item: DebtType) => void }) => {
-  const { currentUser } = useBranch();
+  const { currentUser, can } = useBranch();
   const [showHistory, setShowHistory] = useState(false);
   const isAdmin = isManagerUser(currentUser);
 
@@ -53,10 +54,19 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: Debt
   const { showNotification } = useNotification();
   const navigate = useNavigate();
 
-  const handleExport = () => {
+  const handleExport = async () => {
     if (!item) return;
     try {
-      excelUtils.exportDebtsStyled([item], `CongNo_${item.partner_name || 'ChiTiet'}`, item.facility_name || 'Tất cả');
+      const mappedRow = {
+        'Đối tác': item.partner_name,
+        'Số tiền': item.amount,
+        'Hạn thanh toán': formatDate(item.due_date),
+        'Loại': item.type === 'RECEIVABLE' ? 'Phải thu' : 'Phải trả',
+        'Trạng thái': item.status === DebtStatus.PAID ? 'Đã thanh toán' : (item.status === DebtStatus.PARTIALLY_PAID ? 'Thanh toán 1 phần' : 'Chưa thanh toán'),
+        'Nhân viên': item.assigned_user_names?.join(', ') || (item as any).assigned_user || 'N/A',
+        'Chi nhánh': item.facility_name || 'N/A'
+      };
+      await excelUtils.exportDebtsStyled([mappedRow], `CongNo_${item.partner_name || 'ChiTiet'}`, item.facility_name || 'Tất cả');
       showNotification(`Đã xuất file Excel công nợ của ${item.partner_name}.`, 'success');
     } catch (err: any) {
       showNotification(`Không thể xuất file Excel: ${err.message}`, 'error');
@@ -83,9 +93,9 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: Debt
       const type = item.type === 'RECEIVABLE' ? TransactionType.INCOME : TransactionType.EXPENSE;
       transactionService.getTransactions(type, undefined, undefined, undefined, item.partner_id)
         .then(data => {
-          // Filter transactions that took place on or after the debt start date
+          // Filter real cash/bank payment transactions (exclude virtual TK KN / TK Nợ NCC entries)
           const debtDate = item.due_date ? new Date(new Date(item.due_date).getTime() - 30 * 24 * 60 * 60 * 1000) : new Date(0);
-          const related = data.filter(t => t.transaction_date && new Date(t.transaction_date) >= debtDate);
+          const related = data.filter(t => !isVirtualDebtTransaction(t) && t.transaction_date && new Date(t.transaction_date) >= debtDate);
           setHistory(related);
         })
         .catch(console.error)
@@ -292,18 +302,22 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick }: { item: Debt
             <button onClick={handleExport} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-green-100 text-green-700 border border-green-200 rounded-lg hover:bg-green-200 whitespace-nowrap">
               <ExportIcon className="w-4 h-4" /> Xuất file
             </button>
-            <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50 whitespace-nowrap">
-              <EditIcon className="w-4 h-4" /> Sửa
-            </button>
+            {can('debt', 'edit') && (
+              <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50 whitespace-nowrap">
+                <EditIcon className="w-4 h-4" /> Sửa
+              </button>
+            )}
             <button
               onClick={() => { onClose(); navigate(`/bao-cao/so-chi-tiet-cong-no?partnerId=${item.partner_id}`); }}
               className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-50 text-blue-700 border border-blue-200 rounded-lg hover:bg-blue-100 whitespace-nowrap"
             >
               <CongNoIcon className="w-4 h-4" /> Sổ chi tiết
             </button>
-            <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap">
-              <DeleteIcon className="w-4 h-4" /> Xóa
-            </button>
+            {can('debt', 'delete') && (
+              <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap">
+                <DeleteIcon className="w-4 h-4" /> Xóa
+              </button>
+            )}
             <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 whitespace-nowrap">
               Đóng
             </button>
@@ -418,13 +432,17 @@ const ReturnVoucherDetailModal = ({
               <div className="flex justify-between border-b pb-1">
                 <span className="text-gray-500">Phương thức xử lý:</span>
                 <span className="text-gray-800 font-medium">
-                  {item.handling_method === 'REFUND' ? 'Hoàn tiền' : item.handling_method === 'DEBT_DEDUCTION' ? 'Trừ nợ' : 'Khác'}
+                  {item.handling_method === 'REFUND' || item.handling_method === 'Hoàn tiền mặt'
+                    ? 'Hoàn tiền mặt'
+                    : (item.handling_method === 'DEBT_DEDUCTION' || item.handling_method === 'Trừ công nợ'
+                      ? 'Trừ công nợ'
+                      : (item.handling_method || 'Khác'))}
                 </span>
               </div>
               <div className="flex justify-between border-b pb-1">
                 <span className="text-gray-500">Trạng thái:</span>
-                <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-green-100 text-green-800">
-                  {item.status === 'COMPLETED' ? 'Đã hoàn thành' : item.status}
+                <span className={`px-2 py-0.5 text-xs font-semibold rounded-full ${item.status === 'PENDING' ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-800'}`}>
+                  {item.status === 'PENDING' ? 'Chờ duyệt' : (item.status === 'COMPLETED' || item.status === 'APPROVED' ? 'Đã hoàn thành' : item.status)}
                 </span>
               </div>
               {item.notes && (
@@ -539,7 +557,7 @@ const Debt: React.FC = () => {
   const [itemToDelete, setItemToDelete] = useState<DebtType | null>(null);
   const [dataToImport, setDataToImport] = useState<Omit<DebtType, 'id'>[] | null>(null);
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'ascending' | 'descending' } | null>(null);
-  const [timeFilter, setTimeFilter] = useState<{ filter: string; dates?: { from: Date; to: Date } }>({ filter: 'Tháng này' });
+  const [timeFilter, setTimeFilter] = useState<{ filter: string; dates?: { from: Date; to: Date } }>({ filter: 'All time' });
   const [selectedPartnerName, setSelectedPartnerName] = useState<string | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [debtToEdit, setDebtToEdit] = useState<DebtType | null>(null);
@@ -562,7 +580,7 @@ const Debt: React.FC = () => {
 
   const location = useLocation();
   const navigate = useNavigate();
-  const { selectedFacilityId, selectedBranch, currentUser } = useBranch();
+  const { selectedFacilityId, selectedBranch, currentUser, can } = useBranch();
 
   useEffect(() => {
     const searchParams = new URLSearchParams(location.search);
@@ -616,15 +634,11 @@ const Debt: React.FC = () => {
 
   const fetchStats = async () => {
     try {
-      const isManager = isManagerUser(currentUser);
-      const facilityFilter = selectedFacilityId === null
-        ? (isManager ? undefined : '00000000-0000-0000-0000-000000000000')
-        : selectedFacilityId;
-
+      const facilityFilter = resolveScopedFacilityId(selectedFacilityId, currentUser);
       const range = getTimeFilterDateRange(timeFilter.filter, timeFilter.dates);
 
       const stats = await transactionService.getTransactionStats({
-        facilityId: facilityFilter || undefined,
+        facilityId: facilityFilter,
         fromDate: range.fromStr ? toVnStartOfDay(range.fromStr) : undefined,
         toDate: range.toStr ? toVnEndOfDay(range.toStr) : undefined,
       });
@@ -637,16 +651,10 @@ const Debt: React.FC = () => {
   const fetchDebts = async () => {
     try {
       setLoading(true);
-      // If user is not manager/admin and selectedFacilityId is null, isolate to empty UUID
-      const isAdmin = isManagerUser(currentUser);
-
-      const facilityFilter = selectedFacilityId === null
-        ? (isAdmin ? undefined : '00000000-0000-0000-0000-000000000000')
-        : selectedFacilityId;
-
+      const facilityFilter = resolveScopedFacilityId(selectedFacilityId, currentUser);
       const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'debt');
 
-      const data = await debtService.getDebts(facilityFilter || undefined, employeeIdFilter);
+      const data = await debtService.getDebts(facilityFilter, employeeIdFilter);
       setDebts(data);
     } catch (error) {
       console.error("Failed to fetch debts", error);
@@ -659,8 +667,8 @@ const Debt: React.FC = () => {
     excelUtils.exportTemplate(['Tên đối tác', 'Số tiền', 'Hạn thanh toán (YYYY-MM-DD)', 'Loại (RECEIVABLE/PAYABLE)', 'Trạng thái (UNPAID/PAID)'], 'Mau_CongNo');
   };
 
-  const handleExportExcel = () => {
-    const exportData = debts.map(d => ({
+  const handleExportExcel = async () => {
+    const exportData = sortedDebts.map(d => ({
       'Đối tác': d.partner_name,
       'Số tiền': d.amount,
       'Hạn thanh toán': formatDate(d.due_date),
@@ -669,7 +677,7 @@ const Debt: React.FC = () => {
       'Nhân viên': d.assigned_user_names?.join(', ') || (d as any).assigned_user || 'N/A',
       'Chi nhánh': d.facility_name || 'N/A'
     }));
-    excelUtils.exportDebtsStyled(exportData, 'DanhSachCongNo', selectedBranch || 'Tất cả');
+    await excelUtils.exportDebtsStyled(exportData, `DanhSachCongNo_${getTodayYYYYMMDD()}`, selectedBranch || 'Tất cả');
   };
 
   const handleImportClick = () => {
@@ -911,7 +919,7 @@ const Debt: React.FC = () => {
     };
   };
 
-  const handleExportStatement = (partnerName: string) => {
+  const handleExportStatement = async (partnerName: string) => {
     const exportData = statementData.map(a => ({
       'Ngày': formatDate(a.date),
       'Mã': a.code,
@@ -919,9 +927,10 @@ const Debt: React.FC = () => {
       'Tăng': a.increase,
       'Giảm': a.decrease,
       'Dư': a.balance,
-      'Ghi chú': a.notes || ''
+      'Ghi chú': a.notes || '',
+      isOpening: a.isOpening || a.type === 'OPENING_BALANCE'
     }));
-    excelUtils.exportPartnerStatementStyled(exportData, `SoChiTietCongNo_${partnerName}`, partnerName, selectedBranch || 'Tất cả');
+    await excelUtils.exportPartnerStatementStyled(exportData, `SoChiTietCongNo_${partnerName}`, partnerName, selectedBranch || 'Tất cả');
   };
 
   const handleDeleteClick = (item: DebtType) => { setItemToDelete(item); };
@@ -933,11 +942,12 @@ const Debt: React.FC = () => {
       const fromStr = range.fromStr;
       const toStr = range.toStr;
 
+      const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
       const data = await partnerService.getPartnerStatement(
         partnerId,
         fromStr,
         toStr,
-        selectedFacilityId || undefined
+        scopedFacility
       );
 
       // Build running balance
@@ -1304,7 +1314,7 @@ const Debt: React.FC = () => {
 
   return (
     <>
-      <FilterBar onSearch={setSearchTerm} onTimeFilterChange={handleTimeFilterChange} pageTitle="Công nợ" initialFilter="Tháng này" />
+      <FilterBar onSearch={setSearchTerm} onTimeFilterChange={handleTimeFilterChange} pageTitle="Công nợ" initialFilter="All time" />
 
       {/* Desktop Summary Cards */}
       <div className="hidden md:flex space-x-4 mb-4">
@@ -1390,7 +1400,7 @@ const Debt: React.FC = () => {
               </button>
             ))}
           </div>
-          <button className="flex-shrink-0 p-2 text-white bg-green-600 border-transparent rounded-md shadow-sm hover:bg-green-700 flex items-center justify-center">
+          <button onClick={handleExportExcel} title="Xuất Excel" className="flex-shrink-0 p-2 text-white bg-green-600 border-transparent rounded-md shadow-sm hover:bg-green-700 flex items-center justify-center">
             <ExportIcon className="w-5 h-5" />
           </button>
         </div>
@@ -1485,13 +1495,15 @@ const Debt: React.FC = () => {
                               </div>
 
                               {/* Actions Bar */}
-                              <div className="flex items-center gap-2 shrink-0 text-xs ml-auto sm:ml-0">
-                                <button
-                                  onClick={() => handleReconcileDebt(debt.partner_id)}
-                                  className="flex items-center gap-1 px-3 py-1.5 font-medium bg-[#0066cc]/10 text-[#0066cc] border border-[#0066cc]/20 rounded-md hover:bg-[#0066cc]/20 transition-all"
-                                >
-                                  Đồng bộ công nợ
-                                </button>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs ml-auto sm:ml-0">
+                                {can('debt', 'edit') && (
+                                  <button
+                                    onClick={() => handleReconcileDebt(debt.partner_id)}
+                                    className="flex items-center gap-1 px-3 py-1.5 font-medium bg-[#0066cc]/10 text-[#0066cc] border border-[#0066cc]/20 rounded-md hover:bg-[#0066cc]/20 transition-all"
+                                  >
+                                    Đồng bộ công nợ
+                                  </button>
+                                )}
                                 <button
                                   onClick={() => handlePrintDebt(debt)}
                                   className="flex items-center gap-1 px-3 py-1.5 font-medium bg-[#0066cc] text-white rounded-md hover:bg-[#0052a3] shadow-sm transition-all"
@@ -1504,24 +1516,30 @@ const Debt: React.FC = () => {
                                 >
                                   <ExportIcon className="w-3.5 h-3.5" /> Xuất file
                                 </button>
-                                <button
-                                  onClick={() => handleOpenVoucherModal('return-voucher', { partner_id: debt.partner_id, partner_name: debt.partner_name })}
-                                  className="flex items-center gap-1 px-3 py-1.5 font-medium bg-orange-50 text-orange-700 border border-orange-200 rounded-md hover:bg-orange-100 transition-all"
-                                >
-                                  Trả hàng
-                                </button>
-                                <button
-                                  onClick={() => handleEditClick(debt)}
-                                  className="flex items-center gap-1 px-3 py-1.5 font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 transition-all"
-                                >
-                                  <EditIcon className="w-3.5 h-3.5" /> Sửa
-                                </button>
-                                <button
-                                  onClick={() => handleDeleteClick(debt)}
-                                  className="flex items-center gap-1 px-3 py-1.5 font-medium bg-red-50 text-red-700 border border-red-200 rounded-md hover:bg-red-100 transition-all"
-                                >
-                                  <DeleteIcon className="w-3.5 h-3.5" /> Xóa
-                                </button>
+                                {(can('sales_orders', 'create') || can('purchase_orders', 'create')) && (
+                                  <button
+                                    onClick={() => handleOpenVoucherModal('return-voucher', { partner_id: debt.partner_id, partner_name: debt.partner_name })}
+                                    className="flex items-center gap-1 px-3 py-1.5 font-medium bg-orange-50 text-orange-700 border border-orange-200 rounded-md hover:bg-orange-100 transition-all"
+                                  >
+                                    Trả hàng
+                                  </button>
+                                )}
+                                {can('debt', 'edit') && (
+                                  <button
+                                    onClick={() => handleEditClick(debt)}
+                                    className="flex items-center gap-1 px-3 py-1.5 font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 transition-all"
+                                  >
+                                    <EditIcon className="w-3.5 h-3.5" /> Sửa
+                                  </button>
+                                )}
+                                {can('debt', 'delete') && (
+                                  <button
+                                    onClick={() => handleDeleteClick(debt)}
+                                    className="flex items-center gap-1 px-3 py-1.5 font-medium bg-red-50 text-red-700 border border-red-200 rounded-md hover:bg-red-100 transition-all"
+                                  >
+                                    <DeleteIcon className="w-3.5 h-3.5" /> Xóa
+                                  </button>
+                                )}
                               </div>
                             </div>
 

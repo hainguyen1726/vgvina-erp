@@ -4,6 +4,7 @@ import { formatDate, toVnStartOfDay, toVnEndOfDay } from '../../src/utils/dateUt
 import { excelUtils } from '../../src/utils/excelUtils';
 import { ExcelIcon } from '../icons/Icons';
 import { useBranch } from '../../contexts/BranchContext';
+import { resolveScopedFacilityId } from '../../src/utils/rbac';
 
 interface ProductMovementModalProps {
     isOpen: boolean;
@@ -15,8 +16,10 @@ interface ProductMovementModalProps {
 }
 
 const ProductMovementModal: React.FC<ProductMovementModalProps> = ({ isOpen, onClose, product, dateRange, typeFilters, facilityId }) => {
-    const { selectedFacilityId } = useBranch();
-    const effectiveFacilityId = facilityId !== undefined ? facilityId : (selectedFacilityId || undefined);
+    const { selectedFacilityId, currentUser } = useBranch();
+    const effectiveFacilityId = facilityId !== undefined
+        ? (facilityId || resolveScopedFacilityId(null, currentUser))
+        : resolveScopedFacilityId(selectedFacilityId, currentUser);
     const [movements, setMovements] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
 
@@ -97,10 +100,20 @@ const ProductMovementModal: React.FC<ProductMovementModalProps> = ({ isOpen, onC
         }
     };
 
-    const displayMovements = useMemo(() => {
-        if (!movements || movements.length === 0) return [];
-        let filtered = movements;
+    const { chronologicalMovements, displayMovements } = useMemo(() => {
+        if (!movements || movements.length === 0) {
+            return { chronologicalMovements: [], displayMovements: [] };
+        }
 
+        // Compute true historical running balance across ALL chronological movements first
+        // so setting localDateFrom preserves the pre-period opening balance instead of resetting to 0.
+        let runningBalance = 0;
+        const withHistoricalBalance = movements.map(m => {
+            runningBalance = Math.round((runningBalance + Number(m.qty_in || 0) - Number(m.qty_out || 0)) * 10000) / 10000;
+            return { ...m, balance: runningBalance };
+        });
+
+        let filtered = withHistoricalBalance;
         if (localDateFrom) {
             const fromTs = new Date(toVnStartOfDay(localDateFrom)).getTime();
             filtered = filtered.filter(m => new Date(m.date).getTime() >= fromTs);
@@ -113,21 +126,17 @@ const ProductMovementModal: React.FC<ProductMovementModalProps> = ({ isOpen, onC
             filtered = filtered.filter(m => typeFilters.includes(m.type));
         }
 
-        // Recalculate balance for the filtered display (optional, but requested for KiotViet logic)
-        // Round each step to 4 decimals to avoid IEEE 754 drift in the running total.
-        let currentBalance = 0;
-        return filtered.map(m => {
-            currentBalance = Math.round((currentBalance + Number(m.qty_in) - Number(m.qty_out)) * 10000) / 10000;
-            return { ...m, balance: currentBalance };
-        }).reverse();
-
+        return {
+            chronologicalMovements: filtered,
+            displayMovements: [...filtered].reverse(),
+        };
     }, [movements, localDateFrom, localDateTo, typeFilters]);
 
-    const handleExport = () => {
-        if (!product || displayMovements.length === 0) return;
-        excelUtils.exportInventoryCard(
+    const handleExport = async () => {
+        if (!product || chronologicalMovements.length === 0) return;
+        await excelUtils.exportInventoryCard(
             product,
-            displayMovements,
+            chronologicalMovements,
             `TheKho_${product.sku}`,
             product.warehouse || 'Tất cả'
         );
@@ -139,34 +148,39 @@ const ProductMovementModal: React.FC<ProductMovementModalProps> = ({ isOpen, onC
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black bg-opacity-50" onClick={onClose}>
             <div className="bg-white rounded-lg shadow-xl w-full max-w-5xl flex flex-col max-h-[90vh]" onClick={e => e.stopPropagation()}>
-                <div className="flex justify-between items-center p-6 border-b border-gray-200">
-                    <div>
-                        <h2 className="text-xl font-bold text-gray-800">Thẻ kho</h2>
-                        <p className="text-gray-600 mt-1">Sản phẩm: <span className="font-semibold">{product?.name}</span> ({product?.sku})</p>
+                <div className="flex flex-wrap justify-between items-start sm:items-center gap-3 p-4 sm:p-6 border-b border-gray-200">
+                    <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                            <h2 className="text-lg sm:text-xl font-bold text-gray-800">Thẻ kho</h2>
+                            <button onClick={onClose} className="sm:hidden text-gray-500 hover:text-gray-700 p-1">
+                                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                            </button>
+                        </div>
+                        <p className="text-sm text-gray-600 mt-1 break-words">Sản phẩm: <span className="font-semibold">{product?.name}</span> ({product?.sku})</p>
                     </div>
-                    <div className="flex items-center space-x-4">
-                        <div className="flex items-center space-x-2">
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
+                        <div className="flex flex-wrap items-center gap-1.5">
                             <input
                                 type="date"
                                 value={localDateFrom}
                                 onChange={(e) => setLocalDateFrom(e.target.value)}
-                                className="border border-gray-300 rounded-md px-2 py-1.5 text-sm"
+                                className="border border-gray-300 rounded-md px-2 py-1.5 text-xs sm:text-sm"
                             />
                             <span className="text-gray-500">-</span>
                             <input
                                 type="date"
                                 value={localDateTo}
                                 onChange={(e) => setLocalDateTo(e.target.value)}
-                                className="border border-gray-300 rounded-md px-2 py-1.5 text-sm"
+                                className="border border-gray-300 rounded-md px-2 py-1.5 text-xs sm:text-sm"
                             />
                         </div>
                         <button
                             onClick={handleExport}
-                            className="flex items-center gap-1.5 px-4 py-2 bg-green-100 text-green-700 border border-green-200 rounded-md hover:bg-green-200 text-sm font-medium transition-colors"
+                            className="flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-green-100 text-green-700 border border-green-200 rounded-md hover:bg-green-200 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap"
                         >
                             <ExcelIcon className="w-4 h-4" /> Xuất Excel
                         </button>
-                        <button onClick={onClose} className="text-gray-500 hover:text-gray-700 p-2 ml-4 border-l pl-4 border-gray-200">
+                        <button onClick={onClose} className="hidden sm:inline-flex text-gray-500 hover:text-gray-700 p-2 ml-1 border-l pl-3 border-gray-200">
                             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
                         </button>
                     </div>

@@ -9,6 +9,7 @@ import { ChevronLeftIcon, EditIcon, DeleteIcon, ExportIcon, SearchIcon, ArrowUpS
 import EditTransactionModal from '../components/modals/EditTransactionModal';
 import Pagination from '../components/ui/Pagination';
 import { useNotification } from '../contexts/NotificationContext';
+import { useBranch } from '../contexts/BranchContext';
 import ConfirmationModal from '../components/modals/ConfirmationModal';
 
 type AccountType = 'Tiền mặt' | 'Ngân hàng' | 'Thẻ tín dụng';
@@ -16,7 +17,7 @@ type AccountType = 'Tiền mặt' | 'Ngân hàng' | 'Thẻ tín dụng';
 
 
 // Modal Component for Transaction Details
-const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotification, isVirtualLedger }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void, showNotification: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void, isVirtualLedger?: boolean }) => {
+const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotification, isVirtualLedger, canEditTxn = true, canDeleteTxn = true }: { item: FinancialTransaction | null, onClose: () => void, onEditClick: (item: FinancialTransaction) => void, onDeleteClick: (item: FinancialTransaction) => void, showNotification: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void, isVirtualLedger?: boolean, canEditTxn?: boolean, canDeleteTxn?: boolean }) => {
     React.useEffect(() => {
         const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
         if (item) window.addEventListener('keydown', handleEsc);
@@ -87,12 +88,16 @@ const DetailModal = ({ item, onClose, onEditClick, onDeleteClick, showNotificati
                     </button>
                     {!isVirtualLedger && (
                         <>
-                            <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50">
-                                <EditIcon className="w-4 h-4" /> Sửa
-                            </button>
-                            <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50">
-                                <DeleteIcon className="w-4 h-4" /> Xóa
-                            </button>
+                            {canEditTxn && (
+                                <button onClick={() => onEditClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50">
+                                    <EditIcon className="w-4 h-4" /> Sửa
+                                </button>
+                            )}
+                            {canDeleteTxn && (
+                                <button onClick={() => onDeleteClick(item)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50">
+                                    <DeleteIcon className="w-4 h-4" /> Xóa
+                                </button>
+                            )}
                         </>
                     )}
                     <button onClick={onClose} className="px-4 py-2 text-sm font-medium bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300">Đóng</button>
@@ -226,6 +231,7 @@ const EditAccountModal: React.FC<{ isOpen: boolean; onClose: () => void; onSave:
 
 export const AdminAccountDetail: React.FC = () => {
     const { showNotification } = useNotification();
+    const { can } = useBranch();
     const { accountId } = useParams<{ accountId: string }>();
     const navigate = useNavigate();
     const [transactionsData, setTransactionsData] = useState<FinancialTransaction[]>([]);
@@ -240,6 +246,7 @@ export const AdminAccountDetail: React.FC = () => {
     const [modalItem, setModalItem] = useState<FinancialTransaction | null>(null);
     const [itemToDelete, setItemToDelete] = useState<FinancialTransaction | null>(null);
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+    const [isAccountEditModalOpen, setIsAccountEditModalOpen] = useState(false);
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
     const [transactionToEdit, setTransactionToEdit] = useState<FinancialTransaction | null>(null);
 
@@ -393,7 +400,7 @@ export const AdminAccountDetail: React.FC = () => {
             await transactionService.updateTransaction(updatedTransaction.id, updatedTransaction);
             if (accountId) {
                 const [accounts, txns] = await Promise.all([
-                    accountService.getAccounts(),
+                    accountService.getAccounts({ includeFlowTotals: true }),
                     transactionService.getTransactions('All', accountId)
                 ]);
                 const found = accounts.find(a => a.id === accountId);
@@ -422,12 +429,40 @@ export const AdminAccountDetail: React.FC = () => {
                 balance: explicitBalance
             };
             await accountService.updateAccount(finalAccount.id, finalAccount);
-            setAccount(finalAccount);
-            setIsEditModalOpen(false);
+            const refreshedAccounts = await accountService.getAccounts({ includeFlowTotals: true });
+            const refreshed = refreshedAccounts.find(a => a.id === finalAccount.id);
+            setAccount(refreshed || { ...finalAccount, initial_balance: explicitBalance - netChange });
+            setIsAccountEditModalOpen(false);
             showNotification(`Đã cập nhật tài khoản thành công! Số dư: ${explicitBalance.toLocaleString('vi-VN')} ₫`, 'success');
         } catch (error: any) {
             console.error("Failed to update account", error);
             showNotification("Lỗi khi cập nhật tài khoản: " + (error?.message || 'Vui lòng thử lại.'), 'error');
+        }
+    };
+
+    const handleExportLedgerExcel = async () => {
+        if (!account || transactions.length === 0) {
+            showNotification('Không có giao dịch để xuất Excel.', 'warning');
+            return;
+        }
+        try {
+            const { excelUtils } = await import('../src/utils/excelUtils');
+            const rows = transactions.map((t, idx) => ({
+                'STT': idx + 1,
+                'Mã phiếu': t.code,
+                'Ngày': formatDate(t.transaction_date),
+                'Loại': t.type === TransactionType.INCOME ? 'Thu (+)' : 'Chi (-)',
+                'Số tiền': Number(t.amount) || 0,
+                'Hạng mục': t.category || '',
+                'Đối tác': t.partner_name || '',
+                'Diễn giải': t.description || '',
+                'Chi nhánh': t.facility_name || ''
+            }));
+            await excelUtils.exportToExcel(rows, `SoChiTietTaiKhoan_${account.name}`, 'LichSuGiaoDich');
+            showNotification(`Đã xuất ${transactions.length} giao dịch ra Excel.`, 'success');
+        } catch (err: any) {
+            console.error('Export ledger excel failed:', err);
+            showNotification('Lỗi khi xuất Excel: ' + (err?.message || 'Không xác định'), 'error');
         }
     };
 
@@ -481,11 +516,17 @@ export const AdminAccountDetail: React.FC = () => {
                         </div>
                     </div>
                     <div className="flex items-center space-x-2 text-gray-500">
-                        <button onClick={handleRecalculateBalance} className="px-2.5 py-1 text-xs font-medium bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors flex items-center gap-1" title="Đồng bộ lại số dư theo giao dịch">
-                            🔄 Đồng bộ số dư
-                        </button>
-                        <button onClick={() => setIsEditModalOpen(true)} className="p-1.5 rounded-full hover:bg-blue-100 hover:text-blue-600" title="Chỉnh sửa tài khoản"><EditIcon /></button>
-                        <button onClick={() => setIsDeleteModalOpen(true)} className="p-1.5 rounded-full hover:bg-red-100 hover:text-red-600" title="Xóa tài khoản"><DeleteIcon /></button>
+                        {can('accounts', 'edit') && (
+                            <button onClick={handleRecalculateBalance} className="px-2.5 py-1 text-xs font-medium bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors flex items-center gap-1" title="Đồng bộ lại số dư theo giao dịch">
+                                🔄 Đồng bộ số dư
+                            </button>
+                        )}
+                        {can('accounts', 'edit') && (
+                            <button onClick={() => setIsAccountEditModalOpen(true)} className="p-1.5 rounded-full hover:bg-blue-100 hover:text-blue-600" title="Chỉnh sửa tài khoản"><EditIcon /></button>
+                        )}
+                        {can('accounts', 'delete') && !isSpecialAccount && (
+                            <button onClick={() => setIsDeleteModalOpen(true)} className="p-1.5 rounded-full hover:bg-red-100 hover:text-red-600" title="Xóa tài khoản"><DeleteIcon /></button>
+                        )}
                     </div>
                 </div>
                 <p className="text-sm font-medium text-gray-500">Số dư thực tế hiện tại (Đầu kỳ + Vào - Ra)</p>
@@ -496,7 +537,10 @@ export const AdminAccountDetail: React.FC = () => {
             <div className="bg-white rounded-xl shadow-sm p-4">
                 <div className="flex justify-between items-center mb-4">
                     <h2 className="text-lg font-bold text-gray-800">Lịch sử giao dịch</h2>
-                    <button className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-white bg-green-600 border-transparent rounded-md shadow-sm hover:bg-green-700">
+                    <button
+                        onClick={handleExportLedgerExcel}
+                        className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-white bg-green-600 border-transparent rounded-md shadow-sm hover:bg-green-700"
+                    >
                         <ExportIcon />
                         <span className="hidden sm:inline">Xuất Excel ({transactions.length})</span>
                     </button>
@@ -650,7 +694,16 @@ export const AdminAccountDetail: React.FC = () => {
                 {transactions.length === 0 && <p className="text-center py-10 text-gray-500">Không có giao dịch nào phù hợp.</p>}
             </div>
 
-            <DetailModal item={modalItem} onClose={() => setModalItem(null)} onEditClick={handleEditClick} onDeleteClick={handleDeleteClick} showNotification={showNotification} isVirtualLedger={isSpecialAccount} />
+            <DetailModal
+                item={modalItem}
+                onClose={() => setModalItem(null)}
+                onEditClick={handleEditClick}
+                onDeleteClick={handleDeleteClick}
+                showNotification={showNotification}
+                isVirtualLedger={isSpecialAccount}
+                canEditTxn={can('accounts', 'edit') || can('finance', 'edit')}
+                canDeleteTxn={can('accounts', 'delete') || can('finance', 'delete')}
+            />
             <ConfirmationModal
                 isOpen={!!itemToDelete}
                 onClose={() => setItemToDelete(null)}
@@ -666,8 +719,8 @@ export const AdminAccountDetail: React.FC = () => {
                 transaction={transactionToEdit}
             />
             <EditAccountModal
-                isOpen={isEditModalOpen && !transactionToEdit}
-                onClose={() => setIsEditModalOpen(false)}
+                isOpen={isAccountEditModalOpen}
+                onClose={() => setIsAccountEditModalOpen(false)}
                 onSave={handleSaveAccountEdit}
                 accountData={account || null}
             />

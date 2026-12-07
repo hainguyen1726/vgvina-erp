@@ -12,7 +12,7 @@ import { orderService } from '../src/services/orderService';
 import { useBranch } from '../contexts/BranchContext';
 import { ReturnIcon, PlusIcon, ExportIcon, EditIcon, DeleteIcon, ArrowsUpDownIcon, ArrowUpIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
 import { formatDate, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
-import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { isManagerUser, getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
 import { useNotification } from '../contexts/NotificationContext';
 import { excelUtils } from '../src/utils/excelUtils';
 import { RecordHistoryModal } from '../components/modals/RecordHistoryModal';
@@ -53,8 +53,9 @@ const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ isOpen, onClose, 
 
 const allColumns = [
   { key: 'code', label: 'Mã phiếu' },
-  { key: 'customer_name', label: 'Khách hàng' },
+  { key: 'customer_name', label: 'Đối tác' },
   { key: 'return_date', label: 'Ngày trả' },
+  { key: 'status', label: 'Trạng thái' },
   { key: 'total_amount', label: 'Tổng tiền' },
   { key: 'reason', label: 'Lý do' },
   { key: 'handling_method', label: 'Phương thức xử lý' },
@@ -76,11 +77,15 @@ const Returns: React.FC = () => {
   const [editItem, setEditItem] = useState<ReturnVoucher | null>(null);
   const [voucherModal, setVoucherModal] = useState({ isOpen: false, type: '' });
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'ascending' | 'descending' } | null>(null);
-  const [visibleColumns, setVisibleColumns] = useState(["code", "customer_name", "return_date", "total_amount", "reason", "handling_method", "handler_user"]);
+  const [visibleColumns, setVisibleColumns] = useState(["code", "customer_name", "return_date", "status", "total_amount", "reason", "handling_method", "handler_user"]);
   const [timeFilter, setTimeFilter] = useState<{ filter: string; dates?: { from: Date; to: Date } }>({ filter: 'Tháng này' });
   const [historyModal, setHistoryModal] = useState<{ isOpen: boolean; recordId: string; recordCode: string } | null>(null);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
 
   const isAdmin = isManagerUser(currentUser);
+  const canCreateReturn = can('sales_orders', 'create') || can('purchase_orders', 'create');
+  const canEditReturn = can('sales_orders', 'edit') || can('purchase_orders', 'edit');
+  const canDeleteReturn = can('sales_orders', 'delete') || can('purchase_orders', 'delete');
 
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
@@ -106,7 +111,8 @@ const Returns: React.FC = () => {
     try {
       setLoading(true);
       const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'warehouse');
-      const data = await orderService.getReturnVouchers(selectedFacilityId || undefined, employeeIdFilter);
+      const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
+      const data = await orderService.getReturnVouchers(scopedFacility, employeeIdFilter);
       setReturnVouchers(data);
 
       if (actionParam === 'view' && voucherIdParam) {
@@ -196,7 +202,29 @@ const Returns: React.FC = () => {
     setIsPrinting(true);
   };
 
-  const handleExportAll = () => {
+  const handleApproveVoucher = async (item: ReturnVoucher) => {
+    if (!canEditReturn || approvingId) return;
+    try {
+      setApprovingId(String(item.id));
+      await orderService.approveReturnVoucher(String(item.id));
+      showNotification(`Đã duyệt phiếu trả hàng "${item.code}" và cập nhật kho / công nợ!`, 'success');
+      await fetchReturnVouchers();
+    } catch (error: any) {
+      console.error('Approve return error:', error);
+      showNotification('Lỗi khi duyệt phiếu trả hàng: ' + (error?.message || 'Không xác định'), 'error');
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const renderStatusBadge = (status?: string) => {
+    if (status === 'PENDING') {
+      return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800">Chờ duyệt</span>;
+    }
+    return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700">Hoàn thành</span>;
+  };
+
+  const handleExportAll = async () => {
     if (sortedData.length === 0) {
       showNotification('Không có dữ liệu để xuất.', 'warning');
       return;
@@ -205,15 +233,16 @@ const Returns: React.FC = () => {
       const rows = sortedData.map((item, idx) => ({
         'STT': idx + 1,
         'Mã phiếu': item.code,
-        'Khách hàng': item.customer_name,
+        'Đối tác': item.customer_name,
         'Đơn hàng gốc': item.related_order_code,
         'Ngày trả': formatDate(item.return_date),
+        'Trạng thái': (item as any).status === 'PENDING' ? 'Chờ duyệt' : 'Hoàn thành',
         'Tổng tiền': item.total_amount || 0,
         'Lý do': item.reason,
         'Phương thức xử lý': item.handling_method,
         'Người xử lý': item.assigned_user_names?.join(', ') || item.handler_user || ''
       }));
-      excelUtils.exportToExcel(rows, `BaoCaoTraHang_${getTodayYYYYMMDD()}`, 'TraHang');
+      await excelUtils.exportToExcel(rows, `BaoCaoTraHang_${getTodayYYYYMMDD()}`, 'TraHang');
       showNotification('Đang tải xuống file Excel báo cáo trả hàng...', 'success');
     } catch (error) {
       console.error('Export list error:', error);
@@ -221,9 +250,9 @@ const Returns: React.FC = () => {
     }
   };
 
-  const handleExportVoucher = (item: ReturnVoucher) => {
+  const handleExportVoucher = async (item: ReturnVoucher) => {
     try {
-      excelUtils.exportReturnVoucherStyled(item);
+      await excelUtils.exportReturnVoucherStyled(item);
       showNotification(`Đã xuất phiếu "${item.code}" ra file Excel.`, 'success');
     } catch (error) {
       console.error('Export error:', error);
@@ -234,7 +263,8 @@ const Returns: React.FC = () => {
   const renderCell = (item: ReturnVoucher, columnKey: string) => {
     switch (columnKey) {
       case 'code': return <span className="font-medium text-gray-900 whitespace-nowrap">{item.code}</span>;
-      case 'total_amount': return <div className="font-medium text-red-600 text-right whitespace-nowrap tabular-nums">{item.total_amount.toLocaleString('vi-VN')} ₫</div>;
+      case 'status': return renderStatusBadge((item as any).status);
+      case 'total_amount': return <div className="font-medium text-red-600 text-right whitespace-nowrap tabular-nums">{(item.total_amount || 0).toLocaleString('vi-VN')} ₫</div>;
       case 'return_date': return formatDate(item.return_date);
       case 'handler_user': return item.assigned_user_names?.join(', ') || item.handler_user || 'N/A';
       default: const value = item[columnKey as keyof ReturnVoucher]; return typeof value === 'string' || typeof value === 'number' ? String(value) : 'N/A';
@@ -242,10 +272,23 @@ const Returns: React.FC = () => {
   };
 
   const totalReturns = sortedData.length;
-  const totalAmount = sortedData.reduce((sum, item) => sum + item.total_amount, 0);
+  const pendingCount = sortedData.filter(item => (item as any).status === 'PENDING').length;
+  const totalAmount = sortedData
+    .filter(item => (item as any).status !== 'PENDING')
+    .reduce((sum, item) => sum + (Number(item.total_amount) || 0), 0);
   const summaryCards = [
-    { title: 'Tổng số phiếu trả', value: String(totalReturns), icon: <ReturnIcon />, colorClass: 'bg-emerald-100 text-emerald-600' },
-    { title: 'Tổng giá trị hàng trả', value: `${totalAmount.toLocaleString('vi-VN')} ₫`, icon: <ReturnIcon />, colorClass: 'bg-amber-100 text-amber-600' },
+    {
+      title: 'Tổng số phiếu trả',
+      value: pendingCount > 0 ? `${totalReturns} (${pendingCount} chờ duyệt)` : String(totalReturns),
+      icon: <ReturnIcon />,
+      colorClass: 'bg-emerald-100 text-emerald-600',
+    },
+    {
+      title: 'Tổng giá trị hàng trả (đã duyệt)',
+      value: `${totalAmount.toLocaleString('vi-VN')} ₫`,
+      icon: <ReturnIcon />,
+      colorClass: 'bg-amber-100 text-amber-600',
+    },
   ];
 
   return (
@@ -282,7 +325,7 @@ const Returns: React.FC = () => {
         onSearch={setSearchTerm}
         searchPlaceholder="Tìm theo mã phiếu, khách hàng..."
         primaryActions={[
-          ...(can('sales_orders', 'create') ? [{ label: 'Tạo phiếu trả hàng', icon: <PlusIcon />, onClick: () => setVoucherModal({ isOpen: true, type: 'return-voucher' }) }] : []),
+          ...(canCreateReturn ? [{ label: 'Tạo phiếu trả hàng', icon: <PlusIcon />, onClick: () => setVoucherModal({ isOpen: true, type: 'return-voucher' }) }] : []),
           { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportAll, variant: 'secondary' },
         ]}
         columns={allColumns}
@@ -338,13 +381,23 @@ const Returns: React.FC = () => {
                             <div className="p-5">
                               <div className="flex justify-between items-start mb-6">
                                 <div>
-                                  <h4 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                                  <h4 className="text-base font-bold text-gray-900 flex flex-wrap items-center gap-2">
                                     <span>Chi tiết phiếu trả hàng</span>
                                     <span className="text-blue-600 bg-blue-50 px-2 py-0.5 rounded text-xs font-semibold">{item.code}</span>
+                                    {renderStatusBadge((item as any).status)}
                                   </h4>
                                   <p className="text-xs text-gray-500 mt-1">Ngày trả hàng: {formatDate(item.return_date)}</p>
                                 </div>
-                                <div className="flex space-x-2 shrink-0">
+                                <div className="flex flex-wrap gap-2 shrink-0">
+                                  {(item as any).status === 'PENDING' && canEditReturn && (
+                                    <button
+                                      onClick={() => handleApproveVoucher(item)}
+                                      disabled={approvingId === String(item.id)}
+                                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+                                    >
+                                      {approvingId === String(item.id) ? 'Đang duyệt...' : '✓ Duyệt phiếu'}
+                                    </button>
+                                  )}
                                   <button onClick={() => handlePrintVoucher(item)} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0066cc] text-white rounded-lg hover:bg-[#0052a3] transition-colors whitespace-nowrap">
                                     In phiếu
                                   </button>
@@ -362,12 +415,12 @@ const Returns: React.FC = () => {
                                       Lịch sử
                                     </button>
                                   )}
-                                  {can('sales_orders', 'edit') && (
+                                  {canEditReturn && (
                                     <button onClick={() => handleEditClick(item)} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-gray-800 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors whitespace-nowrap">
                                       Sửa
                                     </button>
                                   )}
-                                  {can('sales_orders', 'delete') && (
+                                  {canDeleteReturn && (
                                     <button onClick={() => handleDeleteClick(item)} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50 transition-colors whitespace-nowrap">
                                       Xóa
                                     </button>
@@ -471,11 +524,12 @@ const Returns: React.FC = () => {
               >
                 <div className="flex justify-between items-start text-sm">
                   <div className="pr-2">
-                    <div className="flex items-center space-x-2">
+                    <div className="flex items-center flex-wrap gap-1.5">
                       <span className={`transform transition-transform duration-200 shrink-0 ${isExpanded ? 'rotate-90' : ''}`}>
                         <ChevronRightIcon className="w-3.5 h-3.5 text-gray-400" />
                       </span>
                       <p className="font-semibold text-gray-800 leading-tight">{item.code}</p>
+                      {renderStatusBadge((item as any).status)}
                     </div>
                     <p className="text-xs text-gray-500 mt-1 pl-5.5">{item.customer_name}</p>
                   </div>
@@ -533,19 +587,32 @@ const Returns: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex justify-end gap-2 border-t border-gray-100 pt-3">
+                  <div className="flex flex-wrap justify-end gap-2 border-t border-gray-100 pt-3">
+                    {(item as any).status === 'PENDING' && canEditReturn && (
+                      <button
+                        onClick={() => handleApproveVoucher(item)}
+                        disabled={approvingId === String(item.id)}
+                        className="px-3 py-1.5 bg-emerald-600 text-white rounded font-semibold hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+                      >
+                        {approvingId === String(item.id) ? 'Đang duyệt...' : '✓ Duyệt'}
+                      </button>
+                    )}
                     <button onClick={() => handlePrintVoucher(item)} className="px-3 py-1.5 bg-[#0066cc] text-white rounded font-medium hover:bg-[#0052a3] transition-colors">
                       In phiếu
                     </button>
                     <button onClick={() => handleExportVoucher(item)} className="px-3 py-1.5 bg-green-100 text-green-700 border border-green-200 rounded font-medium hover:bg-green-200 transition-colors">
                       Xuất
                     </button>
-                    <button onClick={() => handleEditClick(item)} className="px-3 py-1.5 bg-white text-gray-800 border border-gray-300 rounded font-medium hover:bg-gray-50 transition-colors">
-                      Sửa
-                    </button>
-                    <button onClick={() => handleDeleteClick(item)} className="px-3 py-1.5 bg-white text-red-600 border border-red-200 rounded font-medium hover:bg-red-50 transition-colors">
-                      Xóa
-                    </button>
+                    {canEditReturn && (
+                      <button onClick={() => handleEditClick(item)} className="px-3 py-1.5 bg-white text-gray-800 border border-gray-300 rounded font-medium hover:bg-gray-50 transition-colors">
+                        Sửa
+                      </button>
+                    )}
+                    {canDeleteReturn && (
+                      <button onClick={() => handleDeleteClick(item)} className="px-3 py-1.5 bg-white text-red-600 border border-red-200 rounded font-medium hover:bg-red-50 transition-colors">
+                        Xóa
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -586,19 +653,22 @@ const Returns: React.FC = () => {
             code: printItem.code,
             date: printItem.return_date,
             partner: { name: printItem.customer_name },
-            items: printItem.items.map(i => ({
+            items: (printItem.items || []).map(i => ({
               sku: i.product?.sku || 'N/A',
               name: i.product?.name || 'Unknown',
               unit: i.product?.unit || '?',
               quantity: i.quantity,
               price: i.price,
-              total: i.quantity * i.price
+              total: Math.round((Number(i.quantity) || 0) * (Number(i.price) || 0))
             })),
             summary: {
-              total: printItem.total_amount,
+              subtotal: (printItem.items || []).reduce((s, i) => s + Math.round((Number(i.quantity) || 0) * (Number(i.price) || 0)), 0),
+              discount: Number((printItem as any).discount) || 0,
+              returnFee: Number((printItem as any).return_fee) || 0,
+              total: Number(printItem.total_amount) || 0,
             },
             reason: printItem.reason,
-            notes: `Đơn hàng gốc: ${printItem.related_order_code} - Xử lý: ${printItem.handling_method}`
+            notes: `Đơn hàng gốc: ${printItem.related_order_code} - Xử lý: ${printItem.handling_method}${printItem.notes ? ` | ${printItem.notes}` : ''}`
           }} />
         </div>,
         document.body

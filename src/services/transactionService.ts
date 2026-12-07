@@ -2,7 +2,15 @@ import { supabase } from '../supabaseClient';
 import { FinancialTransaction, TransactionType } from '../../types';
 import { debtService } from './debtService';
 import { accountService } from './accountService';
-import { fetchAllRows } from '../utils/supabasePagination';
+import {
+    fetchAllRows,
+    fetchInChunks,
+    toNullableUuid,
+    toNullableBigIntId,
+    toBigIntIdArray,
+    extractAssigneeIds,
+    assertNoDbError
+} from '../utils/supabasePagination';
 import { computeTransactionUpdateDeltas } from '../utils/transactionBalanceCore';
 import { normalizeDbStartDate, normalizeDbEndDate } from '../utils/dateUtils';
 import { matchesAssignedEmployee, isVirtualDebtTransaction } from '../utils/dataVisibilityCore';
@@ -139,54 +147,53 @@ export const transactionService = {
         const dbStart = normalizeDbStartDate(startDate);
         const dbEnd = normalizeDbEndDate(endDate);
 
-        let query = supabase.from('vgvina_financial_transactions')
-            .select(`
-                *,
-                partner:partner_id ( id, name, type ),
-                facility:facility_id ( name ),
-                category:category_id ( name ),
-                account:account_id ( name ),
-                assignees:vgvina_transaction_assignees (
-                    employee_id,
-                    employee:employee_id ( id, full_name )
-                )
-            `)
-            .order('transaction_date', { ascending: false });
+        const data = await fetchAllRows<any>((from, to) => {
+            let query = supabase.from('vgvina_financial_transactions')
+                .select(`
+                    *,
+                    partner:partner_id ( id, name, type ),
+                    facility:facility_id ( name ),
+                    category:category_id ( name ),
+                    account:account_id ( name ),
+                    assignees:vgvina_transaction_assignees (
+                        employee_id,
+                        employee:employee_id ( id, full_name )
+                    )
+                `)
+                .order('transaction_date', { ascending: false })
+                .order('id', { ascending: false })
+                .range(from, to);
 
-        if (type && type !== 'All') {
-            query = query.eq('type', type);
-        }
-
-        if (accountId) {
-            query = query.eq('account_id', accountId);
-        }
-
-        if (facilityId) {
-            if (options?.includeNullFacility) {
-                query = query.or(`facility_id.eq.${facilityId},facility_id.is.null`);
-            } else {
-                query = query.eq('facility_id', facilityId);
+            if (type && type !== 'All') {
+                query = query.eq('type', type);
             }
-        }
 
-        if (partnerId) {
-            query = query.eq('partner_id', partnerId);
-        }
+            if (accountId) {
+                query = query.eq('account_id', accountId);
+            }
 
-        if (dbStart) {
-            query = query.gte('transaction_date', dbStart);
-        }
+            if (facilityId) {
+                if (options?.includeNullFacility) {
+                    query = query.or(`facility_id.eq.${facilityId},facility_id.is.null`);
+                } else {
+                    query = query.eq('facility_id', facilityId);
+                }
+            }
 
-        if (dbEnd) {
-            query = query.lte('transaction_date', dbEnd);
-        }
+            if (partnerId) {
+                query = query.eq('partner_id', partnerId);
+            }
 
-        const { data, error } = await query;
+            if (dbStart) {
+                query = query.gte('transaction_date', dbStart);
+            }
 
-        if (error) {
-            console.error('Error fetching transactions:', error);
-            throw error;
-        }
+            if (dbEnd) {
+                query = query.lte('transaction_date', dbEnd);
+            }
+
+            return query;
+        });
 
         let filteredData = data || [];
         if (employeeId) {
@@ -199,7 +206,7 @@ export const transactionService = {
         return filteredData.map((item: any) => {
             const assignees = item.assignees || [];
             const employee_names = assignees.map((a: any) => a.employee?.full_name).filter(Boolean);
-            const employee_ids = assignees.map((a: any) => String(a.employee?.id ?? a.employee_id)).filter(Boolean);
+            const employee_ids = extractAssigneeIds(assignees, item.employee_id);
 
             return {
                 id: item.id,
@@ -223,7 +230,7 @@ export const transactionService = {
     },
 
     async getTransactionById(id: string): Promise<FinancialTransaction | null> {
-        let query = supabase.from('vgvina_financial_transactions')
+        const query = supabase.from('vgvina_financial_transactions')
             .select(`
                 *,
                 partner:partner_id ( name ),
@@ -231,6 +238,7 @@ export const transactionService = {
                 category:category_id ( name ),
                 account:account_id ( name ),
                 assignees:vgvina_transaction_assignees (
+                    employee_id,
                     employee:employee_id ( id, full_name )
                 )
             `)
@@ -242,7 +250,7 @@ export const transactionService = {
 
         const assignees = data.assignees || [];
         const employee_names = assignees.map((a: any) => a.employee?.full_name).filter(Boolean);
-        const employee_ids = assignees.map((a: any) => String(a.employee?.id)).filter(Boolean);
+        const employee_ids = extractAssigneeIds(assignees, data.employee_id);
 
         return {
             id: data.id,
@@ -259,71 +267,81 @@ export const transactionService = {
             employee_names: employee_names,
             accountId: data.account_id,
             account_name: data.account?.name || 'N/A',
+            facility_id: data.facility_id || undefined,
             facility_name: data.facility?.name || '',
         };
     },
 
-    async createFinancialTransaction(payload: {
-        type: TransactionType;
-        amount: number;
-        categoryId: string;
-        description: string;
-        partnerId?: string;
-        accountId: string;
-        assignedUserIds: string[];
-        transactionDate: string;
-        facilityId: string;
-        operatorName?: string;
-    }) {
-        // 1. Insert Transaction
+    async createFinancialTransaction(
+        payload: {
+            code?: string;
+            type: TransactionType;
+            amount: number;
+            categoryId: string;
+            description: string;
+            partnerId?: string;
+            accountId: string;
+            assignedUserIds: string[];
+            transactionDate: string;
+            facilityId: string;
+            operatorName?: string;
+        },
+        options?: { skipReconcile?: boolean }
+    ) {
+        const validEmpIds = toBigIntIdArray(payload.assignedUserIds);
+        const cleanPartnerId = toNullableUuid(payload.partnerId);
+        const cleanFacilityId = toNullableUuid(payload.facilityId);
+        const cleanAccountId = toNullableUuid(payload.accountId);
+        const cleanCategoryId = toNullableUuid(payload.categoryId);
+        const prefix = payload.type === TransactionType.INCOME ? 'PT' : 'PC';
+        const suffix = `${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+        const code = (payload.code || '').trim() || `${prefix}-${suffix}`;
+
         const { data: transaction, error: transactionError } = await supabase
             .from('vgvina_financial_transactions')
             .insert({
-                code: `${payload.type === TransactionType.INCOME ? 'PT' : 'PC'}-${Date.now()}`,
+                code,
                 type: payload.type,
                 transaction_date: payload.transactionDate,
                 amount: payload.amount,
-                category_id: payload.categoryId,
+                category_id: cleanCategoryId,
                 description: payload.description,
-                partner_id: payload.partnerId || null,
-                facility_id: payload.facilityId || null,
-                account_id: payload.accountId,
-                employee_id: payload.assignedUserIds.length > 0 ? payload.assignedUserIds[0] : null
+                partner_id: cleanPartnerId,
+                facility_id: cleanFacilityId,
+                account_id: cleanAccountId,
+                employee_id: validEmpIds.length > 0 ? validEmpIds[0] : null
             })
             .select()
             .single();
 
         if (transactionError) throw transactionError;
 
-        // 2. Insert Assignees
-        if (payload.assignedUserIds.length > 0) {
-            const assignees = payload.assignedUserIds.map(empId => ({
+        if (validEmpIds.length > 0) {
+            const assignees = validEmpIds.map(empId => ({
                 transaction_id: transaction.id,
                 employee_id: empId
             }));
-            await supabase.from('vgvina_transaction_assignees').insert(assignees);
+            const assRes = await supabase.from('vgvina_transaction_assignees').insert(assignees);
+            assertNoDbError(assRes, 'createFinancialTransaction.assignees');
         }
 
-        // --- Update Cash Account Balance atomically ---
         const amt = Number(payload.amount) || 0;
-        if (payload.accountId && amt !== 0) {
+        if (cleanAccountId && amt !== 0) {
             const delta = payload.type === TransactionType.INCOME ? amt : -amt;
-            await accountService.adjustAccountBalance(payload.accountId, delta);
+            await accountService.adjustAccountBalance(cleanAccountId, delta);
         }
 
-        // 3. Auto-settle Debt if partnerId is provided
-        if (payload.partnerId) {
-            await debtService.reconcilePartnerDebts(payload.partnerId, payload.operatorName || 'Hệ thống');
+        if (cleanPartnerId && !options?.skipReconcile) {
+            await debtService.reconcilePartnerDebts(cleanPartnerId, payload.operatorName || 'Hệ thống');
         }
 
         return transaction;
     },
 
     async deleteTransaction(id: string) {
-        // 1. Fetch transaction to know amount, type, partner_id and accountId
         const { data: transaction, error: fetchError } = await supabase
             .from('vgvina_financial_transactions')
-            .select('amount, type, account_id, partner_id')
+            .select('amount, type, account_id, partner_id, facility_id, employee_id, related_order_id, related_order_type')
             .eq('id', id)
             .single();
 
@@ -332,15 +350,14 @@ export const transactionService = {
             throw fetchError;
         }
 
-        // 2. Delete assignees & main transaction first so failed delete never corrupts balances
-        await supabase.from('vgvina_transaction_assignees').delete().eq('transaction_id', id);
+        const delAssRes = await supabase.from('vgvina_transaction_assignees').delete().eq('transaction_id', id);
+        assertNoDbError(delAssRes, 'deleteTransaction.assignees');
         const { error } = await supabase
             .from('vgvina_financial_transactions')
             .delete()
             .eq('id', id);
         if (error) throw error;
 
-        // 3. Reverse the main account balance atomically
         if (transaction && transaction.account_id) {
             const transactionAmount = Number(transaction.amount) || 0;
             const reverseDelta = transaction.type === TransactionType.INCOME
@@ -349,14 +366,63 @@ export const transactionService = {
             await accountService.adjustAccountBalance(transaction.account_id, reverseDelta);
         }
 
-        // 4. Reconcile partner debts if partner is associated
+        // If this deleted payment was linked to a 100%-upfront order that had no debt record yet, create the debt row so reconcile can track it
+        if (
+            transaction?.partner_id &&
+            transaction?.related_order_id &&
+            (transaction.related_order_type === 'SALES' || transaction.related_order_type === 'PURCHASE')
+        ) {
+            const { data: existingDebt } = await supabase
+                .from('vgvina_debt_transactions')
+                .select('id')
+                .eq('related_order_id', transaction.related_order_id)
+                .eq('related_order_type', transaction.related_order_type)
+                .limit(1);
+
+            if (!existingDebt || existingDebt.length === 0) {
+                const isSales = transaction.related_order_type === 'SALES';
+                const orderTable = isSales ? 'vgvina_sales_orders' : 'vgvina_purchase_orders';
+                const { data: ord } = await supabase
+                    .from(orderTable)
+                    .select('id, code, total_amount, status, facility_id, assigned_user_id')
+                    .eq('id', transaction.related_order_id)
+                    .maybeSingle();
+
+                if (ord && (ord.status === 'COMPLETED' || ord.status === 'DELIVERED') && Number(ord.total_amount) > 0) {
+                    const { data: createdDebt } = await supabase
+                        .from('vgvina_debt_transactions')
+                        .insert({
+                            partner_id: transaction.partner_id,
+                            amount: Number(ord.total_amount) || 0,
+                            type: isSales ? 'RECEIVABLE' : 'PAYABLE',
+                            due_date: null,
+                            status: 'UNPAID',
+                            facility_id: ord.facility_id || transaction.facility_id || null,
+                            assigned_user_id: toNullableBigIntId(ord.assigned_user_id ?? transaction.employee_id),
+                            notes: `Công nợ khôi phục từ đơn ${ord.code}`,
+                            related_order_id: ord.id,
+                            related_order_type: transaction.related_order_type
+                        })
+                        .select('id')
+                        .maybeSingle();
+
+                    const empId = toNullableBigIntId(ord.assigned_user_id ?? transaction.employee_id);
+                    if (createdDebt?.id && empId) {
+                        await supabase.from('vgvina_debt_assignees').insert({
+                            debt_id: createdDebt.id,
+                            employee_id: empId
+                        });
+                    }
+                }
+            }
+        }
+
         if (transaction && transaction.partner_id) {
             await debtService.reconcilePartnerDebts(transaction.partner_id, 'Hệ thống');
         }
     },
 
     async updateTransaction(id: string, updates: Partial<FinancialTransaction>) {
-        // 1. Fetch old transaction to reverse/diff its effect accurately
         const { data: oldTxn, error: fetchError } = await supabase
             .from('vgvina_financial_transactions')
             .select('amount, type, account_id, partner_id, facility_id, employee_id, code')
@@ -368,22 +434,22 @@ export const transactionService = {
             throw fetchError;
         }
 
+        const validEmpIds = Array.isArray(updates.employee_ids) ? toBigIntIdArray(updates.employee_ids) : undefined;
         const updatePayload: Record<string, any> = {
             amount: updates.amount,
             description: updates.description,
             transaction_date: updates.transaction_date,
-            category_id: updates.categoryId || null,
-            account_id: updates.accountId || null,
-            partner_id: updates.partnerId !== undefined ? (updates.partnerId || null) : undefined
+            category_id: updates.categoryId !== undefined ? toNullableUuid(updates.categoryId) : undefined,
+            account_id: updates.accountId !== undefined ? toNullableUuid(updates.accountId) : undefined,
+            partner_id: updates.partnerId !== undefined ? toNullableUuid(updates.partnerId) : undefined
         };
         if (updates.type !== undefined) {
             updatePayload.type = updates.type;
         }
-        if (Array.isArray(updates.employee_ids)) {
-            updatePayload.employee_id = updates.employee_ids.length > 0 ? updates.employee_ids[0] : null;
+        if (validEmpIds !== undefined) {
+            updatePayload.employee_id = validEmpIds.length > 0 ? validEmpIds[0] : null;
         }
 
-        // 2. Update the transaction
         const { data: updatedTxn, error } = await supabase
             .from('vgvina_financial_transactions')
             .update(updatePayload)
@@ -393,38 +459,25 @@ export const transactionService = {
 
         if (error) throw error;
 
-        // 2b. Sync assignees table when employee_ids provided
-        if (Array.isArray(updates.employee_ids)) {
-            await supabase.from('vgvina_transaction_assignees').delete().eq('transaction_id', id);
-            if (updates.employee_ids.length > 0) {
-                const assigneeRows = updates.employee_ids.map(empId => ({
+        if (validEmpIds !== undefined) {
+            const delAssRes = await supabase.from('vgvina_transaction_assignees').delete().eq('transaction_id', id);
+            assertNoDbError(delAssRes, 'updateTransaction.deleteAssignees');
+            if (validEmpIds.length > 0) {
+                const assigneeRows = validEmpIds.map(empId => ({
                     transaction_id: id,
                     employee_id: empId
                 }));
-                await supabase.from('vgvina_transaction_assignees').insert(assigneeRows);
+                const insAssRes = await supabase.from('vgvina_transaction_assignees').insert(assigneeRows);
+                assertNoDbError(insAssRes, 'updateTransaction.insertAssignees');
             }
         }
 
-        // 3. Synchronize date to related virtual transactions if updated
-        if (updates.transaction_date) {
-            const { error: relDateError } = await supabase
-                .from('vgvina_financial_transactions')
-                .update({ transaction_date: updates.transaction_date })
-                .eq('related_transaction_id', id);
-
-            if (relDateError) {
-                console.error("Error updating related virtual transactions date:", relDateError);
-            }
-        }
-
-        // 4. Update Account Balances atomically (handles amount, account, AND type changes)
         if (oldTxn && updatedTxn) {
             const deltas = computeTransactionUpdateDeltas(oldTxn, updatedTxn);
             for (const { accountId, delta } of deltas) {
                 await accountService.adjustAccountBalance(accountId, delta);
             }
 
-            // Reconcile partner debts whenever partner, amount, or transaction type changed
             const amountOrTypeChanged =
                 Number(oldTxn.amount) !== Number(updatedTxn.amount) ||
                 oldTxn.type !== updatedTxn.type;
@@ -497,9 +550,10 @@ export const transactionService = {
     async getAccountLedgerTransactions(accountName: 'TK KN' | 'TK Nợ NCC'): Promise<FinancialTransaction[]> {
         const isKn = accountName === 'TK KN';
 
-        // 1. Fetch financial transactions for CUSTOMER or SUPPLIER
+        // 1. Fetch REAL financial transactions for CUSTOMER or SUPPLIER (exclude virtual PT(N)- / PC(N)- / TK KN / TK Nợ NCC to prevent double-counting!)
         const targetPartnerType = isKn ? 'CUSTOMER' : 'SUPPLIER';
-        const finTxns = await this.getTransactions('All', undefined, undefined, undefined, undefined, undefined, undefined, targetPartnerType);
+        const rawFinTxns = await this.getTransactions('All', undefined, undefined, undefined, undefined, undefined, undefined, targetPartnerType);
+        const finTxns = rawFinTxns.filter(t => !isVirtualDebtTransaction(t));
 
         // 2. Fetch completed/delivered orders (Sales Orders for TK KN, Purchase Orders for TK Nợ NCC)
         let orderActivities: FinancialTransaction[] = [];
@@ -576,44 +630,65 @@ export const transactionService = {
             });
         }
 
-        // 3. Fetch Return Vouchers
+        // 3. Fetch Return Vouchers via pagination & chunked order lookup
         let returnActivities: FinancialTransaction[] = [];
-        const { data: returnData } = await supabase
-            .from('vgvina_return_vouchers')
-            .select(`
-                id, code, created_at, return_fee, discount, status, related_order_id,
-                items:vgvina_return_voucher_items ( quantity, price )
-            `);
+        const returnData = await fetchAllRows<any>((from, to) =>
+            supabase
+                .from('vgvina_return_vouchers')
+                .select(`
+                    id, code, return_date, created_at, return_fee, discount, status, related_order_id,
+                    items:vgvina_return_voucher_items ( quantity, price )
+                `)
+                .in('status', ['COMPLETED', 'APPROVED'])
+                .order('id', { ascending: true })
+                .range(from, to)
+        );
 
         if (returnData && returnData.length > 0) {
-            const orderIds = returnData.map((r: any) => r.related_order_id).filter(Boolean);
-            let salesMap = new Map<string, any>();
-            let purchaseMap = new Map<string, any>();
+            const orderIds = Array.from(new Set(returnData.map((r: any) => r.related_order_id).filter(Boolean))) as string[];
+            const salesMap = new Map<string, any>();
+            const purchaseMap = new Map<string, any>();
 
             if (orderIds.length > 0) {
-                const { data: sales } = await supabase.from('vgvina_sales_orders').select('id, code, customer_id, customer:customer_id(name)').in('id', orderIds);
-                (sales || []).forEach(s => salesMap.set(s.id, s));
-
-                const { data: purchases } = await supabase.from('vgvina_purchase_orders').select('id, code, supplier_id, supplier:supplier_id(name)').in('id', orderIds);
-                (purchases || []).forEach(p => purchaseMap.set(p.id, p));
+                const [sales, purchases] = await Promise.all([
+                    fetchInChunks<any>(orderIds, async (chunk) => {
+                        const { data, error } = await supabase
+                            .from('vgvina_sales_orders')
+                            .select('id, code, customer_id, customer:customer_id(name)')
+                            .in('id', chunk);
+                        if (error) throw error;
+                        return data || [];
+                    }),
+                    fetchInChunks<any>(orderIds, async (chunk) => {
+                        const { data, error } = await supabase
+                            .from('vgvina_purchase_orders')
+                            .select('id, code, supplier_id, supplier:supplier_id(name)')
+                            .in('id', chunk);
+                        if (error) throw error;
+                        return data || [];
+                    })
+                ]);
+                sales.forEach(s => salesMap.set(s.id, s));
+                purchases.forEach(p => purchaseMap.set(p.id, p));
             }
 
             (returnData || []).forEach((r: any) => {
                 if (r.status !== 'COMPLETED' && r.status !== 'APPROVED') return;
-                const itemsTotal = (r.items || []).reduce((sum: number, item: any) => 
+                const itemsTotal = (r.items || []).reduce((sum: number, item: any) =>
                     sum + Math.round(Number(item.quantity || 0) * Number(item.price || 0)), 0);
                 const netTotal = itemsTotal - Number(r.return_fee || 0) - Number(r.discount || 0);
                 if (netTotal <= 0) return;
 
                 const salesMatch = salesMap.get(r.related_order_id);
                 const purchaseMatch = purchaseMap.get(r.related_order_id);
+                const effectiveReturnDate = r.return_date || r.created_at;
 
                 if (isKn && salesMatch) {
                     returnActivities.push({
                         id: `return_${r.id}`,
                         code: r.code,
-                        type: TransactionType.INCOME, // For TK KN: INCOME represents decrease in customer debt (-)
-                        transaction_date: r.created_at,
+                        type: TransactionType.INCOME,
+                        transaction_date: effectiveReturnDate,
                         amount: netTotal,
                         category: 'Trả hàng',
                         categoryId: '',
@@ -630,8 +705,8 @@ export const transactionService = {
                     returnActivities.push({
                         id: `return_${r.id}`,
                         code: r.code,
-                        type: TransactionType.EXPENSE, // For TK Nợ NCC: EXPENSE represents decrease in supplier debt liability (+)
-                        transaction_date: r.created_at,
+                        type: TransactionType.EXPENSE,
+                        transaction_date: effectiveReturnDate,
                         amount: netTotal,
                         category: 'Trả hàng',
                         categoryId: '',

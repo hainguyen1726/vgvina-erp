@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { formatDateTime } from '../src/utils/dateUtils';
+import { formatDateTime, getTodayYYYYMMDD } from '../src/utils/dateUtils';
 import { Link } from 'react-router-dom';
 
 import { AuditLog } from '../types';
@@ -7,6 +7,19 @@ import { auditLogService } from '../src/services/auditLogService';
 import { userService } from '../src/services/userService';
 import Pagination from '../components/ui/Pagination';
 import { ExportIcon, ChevronLeftIcon, ChevronRightIcon } from '../components/icons/Icons';
+import { useNotification } from '../contexts/NotificationContext';
+
+const formatAuditValue = (val: unknown): string => {
+    if (val === null || val === undefined) return '';
+    if (typeof val === 'object') {
+        try {
+            return JSON.stringify(val);
+        } catch {
+            return String(val);
+        }
+    }
+    return String(val);
+};
 
 const TABLE_NAME_MAP: Record<string, string> = {
     'vgvina_sales_orders': 'Đơn bán hàng',
@@ -129,13 +142,15 @@ const DetailModal: React.FC<DetailModalProps> = ({ log, onClose }) => {
                             {Array.from(allKeys).map(key => {
                                 const oldValue = log.oldValues?.[key];
                                 const newValue = log.newValues?.[key];
-                                const isChanged = oldValue !== newValue;
+                                const oldStr = formatAuditValue(oldValue);
+                                const newStr = formatAuditValue(newValue);
+                                const isChanged = oldStr !== newStr;
                                 return (
                                     <tr key={key} className={`${isChanged ? 'bg-red-50/30' : ''}`}>
                                         <td className="border p-2 font-normal text-gray-700">{FIELD_NAME_MAP[key] || key}</td>
-                                        <td className="border p-2 font-normal text-gray-500">{oldValue !== undefined ? String(oldValue) : ''}</td>
-                                        <td className={`border p-2 font-normal ${isChanged ? 'text-red-600' : 'text-gray-800'}`}>
-                                            {newValue !== undefined ? String(newValue) : ''}
+                                        <td className="border p-2 font-normal text-gray-500 break-all">{oldStr}</td>
+                                        <td className={`border p-2 font-normal break-all ${isChanged ? 'text-red-600' : 'text-gray-800'}`}>
+                                            {newStr}
                                         </td>
                                     </tr>
                                 );
@@ -152,6 +167,7 @@ const DetailModal: React.FC<DetailModalProps> = ({ log, onClose }) => {
 };
 
 const AdminHistory: React.FC = () => {
+    const { showNotification } = useNotification();
     const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
     const [filters, setFilters] = useState({
         user: 'all',
@@ -218,6 +234,30 @@ const AdminHistory: React.FC = () => {
         return `${actionText} ${objectName} #${log.recordId}.`;
     };
 
+    const handleExportExcel = async () => {
+        if (filteredLogs.length === 0) {
+            showNotification('Không có dữ liệu lịch sử để xuất Excel.', 'warning');
+            return;
+        }
+        try {
+            const { excelUtils } = await import('../src/utils/excelUtils');
+            const rows = filteredLogs.map((log, idx) => ({
+                'STT': idx + 1,
+                'Thời gian': formatDateTime(log.timestamp),
+                'Người thực hiện': log.userName || 'Unknown',
+                'Hành động': log.action === 'CREATE' ? 'Tạo mới' : (log.action === 'UPDATE' ? 'Cập nhật' : 'Xóa'),
+                'Đối tượng': TABLE_NAME_MAP[log.tableName] || log.tableName,
+                'Mã bản ghi': log.recordId,
+                'Mô tả': generateDescription(log)
+            }));
+            await excelUtils.exportToExcel(rows, `LichSuHeThong_${getTodayYYYYMMDD()}`, 'AuditLogs');
+            showNotification(`Đã xuất ${filteredLogs.length} bản ghi lịch sử ra Excel.`, 'success');
+        } catch (err: any) {
+            console.error('Export audit logs failed:', err);
+            showNotification('Lỗi khi xuất Excel: ' + (err?.message || 'Không xác định'), 'error');
+        }
+    };
+
     return (
         <div className="bg-white rounded-lg shadow-sm p-4 sm:p-6">
             <header className="flex items-center pb-4 border-b mb-4">
@@ -277,7 +317,7 @@ const AdminHistory: React.FC = () => {
                         ? ' (500 thao tác gần nhất — chọn khoảng ngày hoặc đối tượng để tra cứu sâu hơn)'
                         : ''}
                 </span>
-                <button className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-white bg-green-600 border-transparent rounded-md shadow-sm hover:bg-green-700">
+                <button onClick={handleExportExcel} className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-white bg-green-600 border-transparent rounded-md shadow-sm hover:bg-green-700">
                     <ExportIcon /> <span className="hidden sm:inline">Xuất Excel</span>
                 </button>
             </div>

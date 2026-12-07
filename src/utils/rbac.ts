@@ -130,3 +130,34 @@ export const hasAnyCreateVoucherPermission = (user: RbacUserLike | null | undefi
         'debt',
     ].some((mod) => hasPermission(user, mod, 'create'));
 };
+
+export const hasAnyReportPermission = (user: RbacUserLike | null | undefined): boolean => {
+    if (!user) return false;
+    if (isAdminUser(user)) return true;
+    return [
+        'reports',
+        'inventory',
+        'financial_transactions',
+        'debt',
+        'sales_orders',
+        'purchase_orders',
+    ].some((mod) => hasPermission(user, mod, 'view'));
+};
+
+export const NO_ACCESS_FACILITY_UUID = '00000000-0000-0000-0000-000000000000';
+
+export const resolveScopedFacilityId = (
+    selectedFacilityId: string | null | undefined,
+    user: RbacUserLike | null | undefined
+): string | undefined => {
+    if (selectedFacilityId && selectedFacilityId.trim() !== '') {
+        return selectedFacilityId;
+    }
+    return isManagerUser(user) ? undefined : NO_ACCESS_FACILITY_UUID;
+};
+
+export const isDeactivatedUser = (user: RbacUserLike | null | undefined): boolean => {
+    if (!user) return false;
+    const st = (user.status || '').trim();
+    return st === 'Inactive' || st === 'Đã nghỉ việc' || st === 'Ngừng hoạt động' || st === 'Banned';
+};

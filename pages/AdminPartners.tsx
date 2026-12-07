@@ -8,6 +8,11 @@ import { PlusIcon, SearchIcon, ChevronLeftIcon, EditIcon, DeleteIcon, ChevronRig
 import Pagination from '../components/ui/Pagination';
 import AssignFacilitiesModal from '../components/modals/AssignFacilitiesModal';
 import { useNotification } from '../contexts/NotificationContext';
+import { useBranch } from '../contexts/BranchContext';
+import { isAdminUser } from '../src/utils/rbac';
+
+const getPartnerTypeLabel = (type?: PartnerType | string) =>
+    type === PartnerType.SUPPLIER || type === 'SUPPLIER' ? 'Nhà cung cấp' : 'Khách hàng';
 
 // --- MODAL COMPONENTS ---
 
@@ -112,7 +117,7 @@ const AddEditModal: React.FC<{ isOpen: boolean; onClose: () => void; onSave: (da
     );
 };
 
-const DetailModal: React.FC<{ isOpen: boolean; onClose: () => void; onEdit: () => void; onDelete: () => void; onAssignFacilities: () => void; partner: Partner | null; }> = ({ isOpen, onClose, onEdit, onDelete, onAssignFacilities, partner }) => {
+const DetailModal: React.FC<{ isOpen: boolean; onClose: () => void; onEdit: () => void; onDelete: () => void; onAssignFacilities: () => void; partner: Partner | null; canEdit: boolean; canDelete: boolean; }> = ({ isOpen, onClose, onEdit, onDelete, onAssignFacilities, partner, canEdit, canDelete }) => {
     React.useEffect(() => {
         const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
         if (isOpen) window.addEventListener('keydown', handleEsc);
@@ -124,19 +129,28 @@ const DetailModal: React.FC<{ isOpen: boolean; onClose: () => void; onEdit: () =
             <div className="bg-white rounded-lg shadow-xl w-full max-w-md" onClick={e => e.stopPropagation()}>
                 <div className="p-6 border-b"><h3 className="text-lg font-bold text-gray-900">Chi tiết đối tượng</h3></div>
                 <div className="p-6 space-y-3">
-                    <div className="grid grid-cols-3 gap-2 text-sm"><p className="text-gray-500">Tên:</p><p className="font-semibold col-span-2">{partner.name}</p></div>
-                    <div className="grid grid-cols-3 gap-2 text-sm"><p className="text-gray-500">Dạng:</p><p className="col-span-2">{partner.type}</p></div>
-                    {/* Notes removed from Partner type display for now as it doesn't exist on core type */}
+                    <div className="grid grid-cols-3 gap-2 text-sm"><p className="text-gray-500">Tên:</p><p className="font-semibold col-span-2 break-words">{partner.name}</p></div>
+                    <div className="grid grid-cols-3 gap-2 text-sm"><p className="text-gray-500">Phân loại:</p><p className="col-span-2">{getPartnerTypeLabel(partner.type)}</p></div>
+                    <div className="grid grid-cols-3 gap-2 text-sm"><p className="text-gray-500">Số điện thoại:</p><p className="col-span-2">{partner.phone || '-'}</p></div>
+                    <div className="grid grid-cols-3 gap-2 text-sm"><p className="text-gray-500">Email:</p><p className="col-span-2 break-all">{partner.email || '-'}</p></div>
+                    <div className="grid grid-cols-3 gap-2 text-sm"><p className="text-gray-500">Mã số thuế:</p><p className="col-span-2">{partner.tax_code || '-'}</p></div>
+                    <div className="grid grid-cols-3 gap-2 text-sm"><p className="text-gray-500">Địa chỉ:</p><p className="col-span-2 break-words">{partner.address || '-'}</p></div>
                 </div>
-                <div className="p-4 bg-gray-50 flex justify-end gap-3">
-                    <button onClick={onAssignFacilities} className="flex items-center gap-2 px-4 py-2 text-sm bg-green-50 text-green-700 border border-green-200 rounded-md hover:bg-green-100">
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-                        </svg>
-                        Gán chi nhánh
-                    </button>
-                    <button onClick={onEdit} className="flex items-center gap-2 px-4 py-2 text-sm bg-white border rounded-md hover:bg-gray-50"><EditIcon className="w-4 h-4" />Sửa</button>
-                    <button onClick={onDelete} className="flex items-center gap-2 px-4 py-2 text-sm bg-red-50 text-red-700 border border-red-200 rounded-md hover:bg-red-100"><DeleteIcon className="w-4 h-4" />Xóa</button>
+                <div className="p-4 bg-gray-50 flex flex-wrap justify-end gap-2">
+                    {canEdit && (
+                        <button onClick={onAssignFacilities} className="flex items-center gap-1.5 px-3 py-2 text-sm bg-green-50 text-green-700 border border-green-200 rounded-md hover:bg-green-100">
+                            <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+                            </svg>
+                            Gán chi nhánh
+                        </button>
+                    )}
+                    {canEdit && (
+                        <button onClick={onEdit} className="flex items-center gap-1.5 px-3 py-2 text-sm bg-white border rounded-md hover:bg-gray-50"><EditIcon className="w-4 h-4" />Sửa</button>
+                    )}
+                    {canDelete && (
+                        <button onClick={onDelete} className="flex items-center gap-1.5 px-3 py-2 text-sm bg-red-50 text-red-700 border border-red-200 rounded-md hover:bg-red-100"><DeleteIcon className="w-4 h-4" />Xóa</button>
+                    )}
                     <button onClick={onClose} className="px-4 py-2 text-sm bg-gray-200 rounded-md hover:bg-gray-300">Đóng</button>
                 </div>
             </div>
@@ -147,6 +161,11 @@ const DetailModal: React.FC<{ isOpen: boolean; onClose: () => void; onEdit: () =
 
 const AdminPartners: React.FC = () => {
     const { showNotification } = useNotification();
+    const { currentUser, can } = useBranch();
+    const isAdmin = isAdminUser(currentUser);
+    const canCreatePartner = isAdmin || can('partners', 'create');
+    const canEditPartner = isAdmin || can('partners', 'edit');
+    const canDeletePartner = isAdmin || can('partners', 'delete');
     const [partners, setPartners] = useState<Partner[]>([]);
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
@@ -247,9 +266,11 @@ const AdminPartners: React.FC = () => {
                         <Link to="/admin" className="p-2 rounded-md hover:bg-gray-100 mr-2"><ChevronLeftIcon /></Link>
                         <h1 className="text-xl font-bold text-gray-800 whitespace-nowrap">Quản lý đối tượng</h1>
                     </div>
-                    <button onClick={handleOpenAddModal} className="w-full sm:w-auto flex items-center justify-center px-4 py-2 text-sm font-medium text-white bg-[#0066cc] rounded-md hover:bg-[#0052a3]">
-                        <PlusIcon className="mr-2" /> Thêm đối tượng
-                    </button>
+                    {canCreatePartner && (
+                        <button onClick={handleOpenAddModal} className="w-full sm:w-auto flex items-center justify-center px-4 py-2 text-sm font-medium text-white bg-[#0066cc] rounded-md hover:bg-[#0052a3]">
+                            <PlusIcon className="mr-2" /> Thêm đối tượng
+                        </button>
+                    )}
                 </header>
 
                 <div className="mb-4">
@@ -263,7 +284,7 @@ const AdminPartners: React.FC = () => {
                     {paginatedPartners.map(partner => (
                         <div key={partner.id} onClick={() => handleOpenDetailModal(partner)} className="bg-gray-50 p-4 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer border hover:border-blue-300">
                             <p className="font-semibold text-gray-800 truncate">{partner.name}</p>
-                            <p className="text-sm text-gray-500">{partner.type}</p>
+                            <p className="text-sm text-gray-500">{getPartnerTypeLabel(partner.type)}</p>
                         </div>
                     ))}
                 </div>
@@ -292,6 +313,8 @@ const AdminPartners: React.FC = () => {
                     setIsAssignFacilitiesModalOpen(true);
                 }}
                 partner={selectedPartner}
+                canEdit={canEditPartner}
+                canDelete={canDeletePartner}
             />
             <AddEditModal isOpen={isAddEditModalOpen} onClose={handleCloseModals} onSave={handleSave} partner={selectedPartner} />
             <ConfirmationModal isOpen={!!partnerToDelete} onClose={handleCloseModals} onConfirm={handleConfirmDelete} partner={partnerToDelete} />

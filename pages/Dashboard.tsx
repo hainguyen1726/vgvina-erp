@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { formatDate, formatDateToYYYYMMDD } from '../src/utils/dateUtils';
 import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
+import { resolveScopedFacilityId, getScopedEmployeeFilter } from '../src/utils/rbac';
 import { Link } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList } from 'recharts';
 import FilterBar from '../components/ui/FilterBar';
@@ -231,11 +232,16 @@ const Dashboard: React.FC = () => {
                     }
                 }
 
+                const scopedFacilityId = resolveScopedFacilityId(selectedFacilityId, currentUser);
+                const salesEmpFilter = getScopedEmployeeFilter(currentUser, 'sales');
+                const financeEmpFilter = getScopedEmployeeFilter(currentUser, 'finance');
+                const debtEmpFilter = getScopedEmployeeFilter(currentUser, 'debt');
+
                 const [txsRes, ordersRes, debtsRes, stockRes] = await Promise.allSettled([
-                    transactionService.getTransactions(undefined, undefined, selectedFacilityId || undefined, undefined, undefined, startDate),
-                    orderService.getSalesOrderMetrics(selectedFacilityId || undefined, startDate),
-                    debtService.getDebts(selectedFacilityId || undefined, undefined, { unpaidOnly: true }),
-                    productService.getInventoryValueAtCost(selectedFacilityId || undefined)
+                    transactionService.getTransactions(undefined, undefined, scopedFacilityId, financeEmpFilter, undefined, startDate),
+                    orderService.getSalesOrderMetrics(scopedFacilityId, startDate, undefined, salesEmpFilter),
+                    debtService.getDebts(scopedFacilityId, debtEmpFilter, { unpaidOnly: true }),
+                    productService.getInventoryValueAtCost(scopedFacilityId)
                 ]);
 
                 const failedSources: string[] = [];
@@ -320,11 +326,23 @@ const Dashboard: React.FC = () => {
         }
     };
 
-    const handleSaveTransaction = (updatedTransaction: FinancialTransaction) => {
-        setTransactions(prev => prev.map(t => t.id === updatedTransaction.id ? updatedTransaction : t));
-        setIsEditModalOpen(false);
-        setTransactionToEdit(null);
-        showNotification(`Đã lưu giao dịch: ${updatedTransaction.code}`, 'success');
+    const handleSaveTransaction = async (updatedTransaction: FinancialTransaction) => {
+        try {
+            await transactionService.updateTransaction(updatedTransaction.id, updatedTransaction);
+            const refreshed = await transactionService.getTransactionById(updatedTransaction.id);
+            const merged = refreshed || updatedTransaction;
+            setTransactions(prev => prev.map(t => t.id === updatedTransaction.id ? merged : t));
+            const scopedFacilityId = resolveScopedFacilityId(selectedFacilityId, currentUser);
+            const debtEmpFilter = getScopedEmployeeFilter(currentUser, 'debt');
+            const refreshedDebts = await debtService.getDebts(scopedFacilityId, debtEmpFilter, { unpaidOnly: true }).catch(() => null);
+            if (refreshedDebts) setDebts(refreshedDebts);
+            setIsEditModalOpen(false);
+            setTransactionToEdit(null);
+            showNotification(`Đã lưu giao dịch: ${updatedTransaction.code}`, 'success');
+        } catch (err: any) {
+            console.error('Error updating transaction on Dashboard:', err);
+            showNotification(err?.message || 'Không thể lưu giao dịch.', 'error');
+        }
     };
 
     const handleCloseEditModal = () => {

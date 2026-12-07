@@ -121,6 +121,7 @@ export function computeInventorySummary(params: {
     scrappingItems: any[];
     returnItems: any[];
     returnOrderMap: Map<string, { facilityId: string; isPurchase: boolean }>;
+    avgCostMap?: Map<string, number>;
     startDate?: string;
     endDate?: string;
     facilityId?: string;
@@ -133,6 +134,7 @@ export function computeInventorySummary(params: {
         scrappingItems,
         returnItems,
         returnOrderMap,
+        avgCostMap,
         startDate,
         endDate,
         facilityId
@@ -212,18 +214,20 @@ export function computeInventorySummary(params: {
         const qtyIn = round4(rec.qtyIn);
         const qtyOut = round4(rec.qtyOut);
         const ending = round4(beginning + qtyIn - qtyOut);
-        const price = Number(p.price) || 0;
+        const unitCost = avgCostMap?.has(p.id)
+            ? avgCostMap.get(p.id)!
+            : (Number(p.price) || 0);
 
         return {
             ...p,
             beginning,
-            beginningValue: beginning * price,
+            beginningValue: Math.round(beginning * unitCost),
             qtyIn,
-            inValue: qtyIn * price,
+            inValue: Math.round(qtyIn * unitCost),
             qtyOut,
-            outValue: qtyOut * price,
+            outValue: Math.round(qtyOut * unitCost),
             ending,
-            endValue: ending * price
+            endValue: Math.round(ending * unitCost)
         };
     });
 }

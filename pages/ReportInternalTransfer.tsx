@@ -17,8 +17,8 @@ import VoucherModal from '../components/modals/VoucherModal';
 import SearchableSelect from '../components/ui/SearchableSelect';
 import SearchableMultiSelect from '../components/ui/SearchableMultiSelect';
 import PrintVoucherTemplate from '../components/print/PrintVoucherTemplate';
-import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
-import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
+import { isManagerUser, getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
 import GlobalConfirmationModal from '../components/modals/ConfirmationModal';
 import { RecordHistoryModal } from '../components/modals/RecordHistoryModal';
 
@@ -47,7 +47,7 @@ const ConfirmationModal = ({ isOpen, onClose, onConfirm, title, message }: { isO
     );
 };
 
-const DetailModal = ({ item, onClose, onConfirm, onEditClick, onDeleteClick, canEdit, canDelete }: {
+const DetailModal = ({ item, onClose, onConfirm, onEditClick, onDeleteClick, canEdit, canDelete, canConfirmReceipt }: {
     item: InternalTransferVoucher | null,
     onClose: () => void,
     onConfirm: (id: string) => void,
@@ -55,8 +55,10 @@ const DetailModal = ({ item, onClose, onConfirm, onEditClick, onDeleteClick, can
     onDeleteClick: (item: InternalTransferVoucher) => void,
     canEdit: boolean,
     canDelete: boolean,
+    canConfirmReceipt: boolean,
 }) => {
     const { currentUser } = useBranch();
+    const { showNotification } = useNotification();
     const [showHistory, setShowHistory] = useState(false);
     const [isPrinting, setIsPrinting] = useState(false);
 
@@ -100,6 +102,30 @@ const DetailModal = ({ item, onClose, onConfirm, onEditClick, onDeleteClick, can
     };
 
     if (!item) return null;
+
+    const handleExportSingle = async () => {
+        try {
+            const { excelUtils } = await import('../src/utils/excelUtils');
+            const rows = (item.items || []).map((ti, idx) => ({
+                'STT': idx + 1,
+                'Mã phiếu': item.code,
+                'Ngày chuyển': formatDate(item.transfer_date),
+                'Kho đi': item.from_warehouse,
+                'Kho đến': item.to_warehouse,
+                'Mã SKU': ti.product?.sku || '',
+                'Sản phẩm': ti.product?.name || '',
+                'ĐVT': ti.product?.unit || '',
+                'Số lượng': ti.quantity,
+                'Trạng thái': item.status === 'PENDING' ? 'Đang chờ' : (item.status === 'COMPLETED' ? 'Đã hoàn thành' : 'Đã hủy'),
+                'Ghi chú': ti.notes || item.notes || ''
+            }));
+            await excelUtils.exportToExcel(rows, `PhieuChuyenKho_${item.code}`, 'ChuyenKho');
+            showNotification(`Đã xuất phiếu ${item.code} ra file Excel.`, 'success');
+        } catch (err: any) {
+            showNotification('Lỗi xuất Excel: ' + (err?.message || 'Không xác định'), 'error');
+        }
+    };
+
     return (
         <>
             <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex justify-center items-center p-4" onClick={onClose}>
@@ -117,7 +143,7 @@ const DetailModal = ({ item, onClose, onConfirm, onEditClick, onDeleteClick, can
                             <div className="flex justify-between border-b pb-2"><span className="text-gray-500">Ngày tạo:</span><span>{formatDate(item.transfer_date)}</span></div>
                             <div className="flex justify-between border-b pb-2"><span className="text-gray-500">Kho đi:</span><span className="font-semibold">{item.from_warehouse}</span></div>
                             <div className="flex justify-between border-b pb-2"><span className="text-gray-500">Kho đến:</span><span className="font-semibold">{item.to_warehouse}</span></div>
-                            <div className="flex justify-between border-b pb-2"><span className="text-gray-500">Người tạo:</span><span>{item.creator_user}</span></div>
+                            <div className="flex justify-between border-b pb-2"><span className="text-gray-500">Người tạo:</span><span>{item.creator_user || 'Hệ thống'}</span></div>
                             <div className="flex justify-between border-b pb-2"><span className="text-gray-500">Trạng thái:</span><span>{item.status === 'PENDING' ? <span className="text-orange-600 font-semibold">Đang chờ</span> : <span className="text-green-600 font-semibold">Đã hoàn thành</span>}</span></div>
                             <div className="col-span-2"><span className="text-gray-500">Ghi chú:</span><p className="mt-1 text-gray-800">{item.notes || 'Không có'}</p></div>
                         </div>
@@ -169,11 +195,14 @@ const DetailModal = ({ item, onClose, onConfirm, onEditClick, onDeleteClick, can
                                 <DeleteIcon className="w-4 h-4" /> Xóa
                             </button>
                         )}
-                        {canEdit && item.status === 'PENDING' && (
+                        {canConfirmReceipt && item.status === 'PENDING' && (
                             <button onClick={() => onConfirm(item.id)} className="px-3 py-2 text-sm font-medium text-white bg-green-600 rounded-md hover:bg-green-700 whitespace-nowrap">
                                 Xác nhận Hoàn thành
                             </button>
                         )}
+                        <button onClick={handleExportSingle} className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-green-100 text-green-700 border border-green-200 rounded-md hover:bg-green-200 whitespace-nowrap">
+                            <ExportIcon className="w-4 h-4" /> Xuất file
+                        </button>
                         <button onClick={() => setIsPrinting(true)} className="px-3 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap">In phiếu</button>
                         <button onClick={onClose} className="px-3 py-2 text-sm font-medium bg-gray-200 text-gray-800 rounded-md hover:bg-gray-300 whitespace-nowrap">Đóng</button>
                     </div>
@@ -508,7 +537,7 @@ const EditVoucherModal = ({ isOpen, onClose, item, onSave }: { isOpen: boolean, 
 
 const ReportInternalTransfer: React.FC = () => {
     const { showNotification } = useNotification();
-    const { selectedFacilityId, currentUser, can } = useBranch();
+    const { selectedFacilityId, currentUser, availableBranches, can } = useBranch();
     const [vouchers, setVouchers] = useState<InternalTransferVoucher[]>([]);
     const [loading, setLoading] = useState(true);
     const [currentPage, setCurrentPage] = useState(1);
@@ -534,7 +563,8 @@ const ReportInternalTransfer: React.FC = () => {
         try {
             setLoading(true);
             const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'warehouse');
-            const data = await orderService.getInternalTransfers(selectedFacilityId || undefined, employeeIdFilter);
+            const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
+            const data = await orderService.getInternalTransfers(scopedFacility, employeeIdFilter);
             setVouchers(data as any[]);
 
             if (actionParam === 'view' && voucherIdParam) {
@@ -577,7 +607,8 @@ const ReportInternalTransfer: React.FC = () => {
         sortableItems = sortableItems.filter(item =>
             (item.code || '').toLowerCase().includes(term) ||
             (item.from_warehouse || '').toLowerCase().includes(term) ||
-            (item.to_warehouse || '').toLowerCase().includes(term)
+            (item.to_warehouse || '').toLowerCase().includes(term) ||
+            (item.creator_user || '').toLowerCase().includes(term)
         );
 
         if (sortConfig) {
@@ -651,12 +682,53 @@ const ReportInternalTransfer: React.FC = () => {
     const paginatedData = filteredData.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
 
+    const handleExportAll = async () => {
+        if (filteredData.length === 0) {
+            showNotification('Không có dữ liệu chuyển kho để xuất Excel.', 'warning');
+            return;
+        }
+        try {
+            const { excelUtils } = await import('../src/utils/excelUtils');
+            const rows = filteredData.map((v, idx) => ({
+                'STT': idx + 1,
+                'Ngày chuyển': formatDate(v.transfer_date),
+                'Mã phiếu': v.code,
+                'Kho đi': v.from_warehouse,
+                'Kho đến': v.to_warehouse,
+                'Số mặt hàng': (v.items || []).length,
+                'Tổng SL': (v.items || []).reduce((s, i) => s + (Number(i.quantity) || 0), 0),
+                'Người tạo': v.creator_user || 'Hệ thống',
+                'Trạng thái': v.status === 'PENDING' ? 'Đang chờ' : (v.status === 'COMPLETED' ? 'Đã hoàn thành' : 'Đã hủy'),
+                'Ghi chú': v.notes || ''
+            }));
+            await excelUtils.exportToExcel(rows, `BaoCaoChuyenKho_${getTodayYYYYMMDD()}`, 'ChuyenKho');
+            showNotification(`Đã xuất ${filteredData.length} phiếu chuyển kho ra Excel.`, 'success');
+        } catch (err: any) {
+            showNotification('Lỗi xuất Excel: ' + (err?.message || 'Không xác định'), 'error');
+        }
+    };
+
+    const canUserConfirmTransferReceipt = (voucher: InternalTransferVoucher | null) => {
+        if (!voucher || !can('inventory', 'edit')) return false;
+        if (isManagerUser(currentUser)) return true;
+        const destId = String(voucher.to_facility_id || '');
+        if (destId && currentUser?.facility_id && String(currentUser.facility_id) === destId) return true;
+        if (destId && (currentUser?.assigned_facilities || []).some(f => String(f.id) === destId)) return true;
+        const destName = String((voucher as any).to_warehouse || '').trim();
+        return Boolean(destName && (availableBranches || []).includes(destName));
+    };
+
     const handleConfirmCompletion = async (id: string) => {
+        const target = vouchers.find(v => v.id === id) || selectedVoucher;
+        if (target && !canUserConfirmTransferReceipt(target)) {
+            showNotification('Chỉ quản lý hoặc nhân viên thuộc Kho đến mới được xác nhận nhận hàng chuyển kho.', 'warning');
+            return;
+        }
         try {
             await orderService.updateInternalTransferStatus(id, 'COMPLETED');
             setVouchers(vouchers.map(v => v.id === id ? { ...v, status: 'COMPLETED' } : v));
             setSelectedVoucher(prev => prev ? { ...prev, status: 'COMPLETED' } : null);
-            showNotification(`Đã xác nhận hoàn thành phiếu ${id}`, 'success');
+            showNotification(`Đã xác nhận hoàn thành phiếu ${target?.code || id}`, 'success');
         } catch (error) {
             console.error("Failed to confirm completion", error);
             showNotification("Lỗi khi xác nhận hoàn thành phiếu", 'error');
@@ -763,8 +835,8 @@ const ReportInternalTransfer: React.FC = () => {
                 onSearch={setSearchTerm}
                 searchPlaceholder="Tìm theo mã phiếu, kho, người tạo..."
                 primaryActions={[
-                    { label: 'Chuyển kho', icon: <PlusIcon />, onClick: () => handleOpenVoucherModal('internal-transfer') },
-                    { label: 'Xuất file', icon: <ExportIcon />, onClick: () => { }, variant: 'secondary' },
+                    ...(can('inventory', 'create') ? [{ label: 'Chuyển kho', icon: <PlusIcon />, onClick: () => handleOpenVoucherModal('internal-transfer') }] : []),
+                    { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportAll, variant: 'secondary' as const },
                 ]}
                 columns={allColumns}
                 visibleColumns={visibleColumns}
@@ -858,6 +930,7 @@ const ReportInternalTransfer: React.FC = () => {
                 onDeleteClick={handleDeleteClick}
                 canEdit={can('inventory', 'edit')}
                 canDelete={can('inventory', 'delete')}
+                canConfirmReceipt={canUserConfirmTransferReceipt(selectedVoucher)}
             />
             <EditVoucherModal
                 isOpen={isEditModalOpen}

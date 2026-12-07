@@ -150,6 +150,7 @@ export interface FinancialTransaction {
   employee_names: string[];
   accountId?: string;
   account_name?: string;
+  facility_id?: string;
   facility_name: string;
 }
 

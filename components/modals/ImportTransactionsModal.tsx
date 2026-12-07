@@ -1,16 +1,19 @@
 import React, { useState, useRef, useEffect } from 'react';
-import * as XLSX from 'xlsx-js-style';
-import { excelUtils } from '../../src/utils/excelUtils';
+import { excelUtils, getFileNameWithPrefix } from '../../src/utils/excelUtils';
 import { transactionService } from '../../src/services/transactionService';
 import { partnerService } from '../../src/services/partnerService';
 import { categoryService } from '../../src/services/categoryService';
 import { userService } from '../../src/services/userService';
 import { facilityService } from '../../src/services/facilityService';
 import { accountService } from '../../src/services/accountService';
+import { debtService } from '../../src/services/debtService';
 import { useBranch } from '../../contexts/BranchContext';
 import { useNotification } from '../../contexts/NotificationContext';
 import { TransactionType } from '../../types';
 import { formatDateToYYYYMMDD } from '../../src/utils/dateUtils';
+import { isManagerUser } from '../../src/utils/rbac';
+import { fetchInChunks } from '../../src/utils/supabasePagination';
+import { supabase } from '../../src/supabaseClient';
 
 interface ImportTransactionsModalProps {
   isOpen: boolean;
@@ -31,7 +34,7 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
   onSuccess,
 }) => {
   const { showNotification } = useNotification();
-  const { selectedFacilityId, currentUser } = useBranch();
+  const { selectedFacilityId, currentUser, availableBranches } = useBranch();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [loadingResources, setLoadingResources] = useState(false);
@@ -117,7 +120,8 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
     }
   };
 
-  const downloadTemplate = () => {
+  const downloadTemplate = async () => {
+    const XLSX = await import('xlsx-js-style');
     const headers = [
       'STT',
       'Mã phiếu',
@@ -180,7 +184,7 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
     }
 
     XLSX.utils.book_append_sheet(wb, ws, 'MauImport');
-    XLSX.writeFile(wb, 'Mau_Import_Thu_Chi.xlsx');
+    XLSX.writeFile(wb, `${getFileNameWithPrefix('Mau_Import_Thu_Chi')}.xlsx`);
   };
 
   const parseExcelDate = (dateVal: any): string | null => {
@@ -258,9 +262,64 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
       // Perform validation
       const validationErrors: ValidationError[] = [];
       const validPayloads: any[] = [];
+      const isManager = isManagerUser(currentUser);
+      const allowedFacilityIdSet = new Set<string>(
+        (currentUser?.assigned_facilities || []).map((f) => String(f.id))
+      );
+      if (currentUser?.facility_id) allowedFacilityIdSet.add(String(currentUser.facility_id));
+      for (const fac of facilities) {
+        if (fac?.id && (availableBranches || []).includes(fac.name)) {
+          allowedFacilityIdSet.add(String(fac.id));
+        }
+      }
+
+      // Check existing codes in DB when Excel rows specify 'Mã phiếu'
+      const providedCodesInFile = data
+        .map((r: any) => String(r['Mã phiếu'] || '').trim())
+        .filter(Boolean);
+      const existingDbCodes = new Set<string>();
+      if (providedCodesInFile.length > 0) {
+        const existingRows = await fetchInChunks<any>(Array.from(new Set(providedCodesInFile)), async (chunkCodes) => {
+          const { data: rows, error } = await supabase
+            .from('vgvina_financial_transactions')
+            .select('code')
+            .in('code', chunkCodes);
+          if (error) throw error;
+          return rows || [];
+        });
+        for (const r of existingRows) {
+          if (r?.code) existingDbCodes.add(String(r.code).trim());
+        }
+      }
+      const seenCodesInSheet = new Set<string>();
 
       data.forEach((row: any, index: number) => {
         const rowNum = index + 2; // Row number in Excel sheet (1-based + 1 header)
+        let rowHasError = false;
+
+        // 0. Optional 'Mã phiếu' duplicate protection
+        const rawCode = String(row['Mã phiếu'] || '').trim();
+        if (rawCode) {
+          if (seenCodesInSheet.has(rawCode)) {
+            validationErrors.push({
+              row: rowNum,
+              field: 'Mã phiếu',
+              value: rawCode,
+              message: `Mã phiếu '${rawCode}' bị trùng lặp ngay trong file Excel.`,
+            });
+            rowHasError = true;
+          } else if (existingDbCodes.has(rawCode)) {
+            validationErrors.push({
+              row: rowNum,
+              field: 'Mã phiếu',
+              value: rawCode,
+              message: `Mã phiếu '${rawCode}' đã tồn tại trên hệ thống (chống import trùng).`,
+            });
+            rowHasError = true;
+          } else {
+            seenCodesInSheet.add(rawCode);
+          }
+        }
 
         // 1. Validate 'Loại' (Thu / Chi)
         const typeStr = String(row['Loại'] || '').trim();
@@ -381,7 +440,7 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
           }
         }
 
-        // 7. Validate 'Chi nhánh'
+        // 7. Validate 'Chi nhánh' & enforce branch authorization for non-managers
         const facilityName = String(row['Chi nhánh'] || '').trim();
         let facilityId = selectedFacilityId || currentUser?.facility_id || '';
         if (facilityName) {
@@ -395,6 +454,15 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
               value: facilityName,
               message: `Chi nhánh '${facilityName}' không tồn tại trên hệ thống.`,
             });
+            rowHasError = true;
+          } else if (!isManager && allowedFacilityIdSet.size > 0 && !allowedFacilityIdSet.has(String(matchedFacility.id))) {
+            validationErrors.push({
+              row: rowNum,
+              field: 'Chi nhánh',
+              value: facilityName,
+              message: `Bạn không có quyền import phiếu thu/chi vào chi nhánh '${facilityName}'.`,
+            });
+            rowHasError = true;
           } else {
             facilityId = matchedFacility.id;
           }
@@ -405,6 +473,15 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
             value: '',
             message: 'Vui lòng điền cột "Chi nhánh" trong file hoặc chọn chi nhánh cụ thể trên thanh lọc trước khi import.',
           });
+          rowHasError = true;
+        } else if (!isManager && allowedFacilityIdSet.size > 0 && !allowedFacilityIdSet.has(String(facilityId))) {
+          validationErrors.push({
+            row: rowNum,
+            field: 'Chi nhánh',
+            value: '',
+            message: 'Bạn không có quyền import vào chi nhánh này.',
+          });
+          rowHasError = true;
         }
 
         // 8. Validate 'Nhân viên'
@@ -430,8 +507,9 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
         }
 
         // If no errors for this row, collect for insertion
-        if (type && transactionDate && !isNaN(amount) && matchedAccount && matchedCategory && facilityId) {
+        if (!rowHasError && type && transactionDate && !isNaN(amount) && amount > 0 && matchedAccount && matchedCategory && facilityId) {
           validPayloads.push({
+            code: rawCode || undefined,
             type,
             amount,
             categoryId: matchedCategory.id,
@@ -480,14 +558,25 @@ export const ImportTransactionsModal: React.FC<ImportTransactionsModalProps> = (
 
     let count = 0;
     try {
-      // Process sequentially to prevent general account balance race conditions in Supabase
+      const affectedPartnerIds = new Set<string>();
+      // Process sequentially for account balance safety, deferring heavy partner debt reconcile until loop finishes
       for (const payload of parsedData) {
-        await transactionService.createFinancialTransaction({
-          ...payload,
-          operatorName: currentUser?.name || 'Hệ thống'
-        });
+        if (payload.partnerId) affectedPartnerIds.add(String(payload.partnerId));
+        await transactionService.createFinancialTransaction(
+          {
+            ...payload,
+            operatorName: currentUser?.name || 'Hệ thống'
+          },
+          { skipReconcile: true }
+        );
         count++;
         setImportProgress({ current: count, total: parsedData.length });
+      }
+      for (const pid of affectedPartnerIds) {
+        await debtService.reconcilePartnerDebts(pid, currentUser?.name || 'Hệ thống');
+      }
+      if (affectedPartnerIds.size > 0) {
+        await accountService.syncDebtAccountsBalance();
       }
       showNotification(`Nhập thành công ${count} phiếu thu/chi.`, 'success');
       onSuccess();

@@ -1,6 +1,13 @@
 import { supabase } from '../supabaseClient';
 import { Partner, PartnerType } from '../../types';
-import { fetchAllRows } from '../utils/supabasePagination';
+import {
+    fetchAllRows,
+    fetchInChunks,
+    toNullableUuid,
+    toNullableBigIntId,
+    toBigIntIdArray,
+    assertNoDbError
+} from '../utils/supabasePagination';
 import { normalizeDbEndDate } from '../utils/dateUtils';
 import {
     matchesPartnerFacilityFilter,
@@ -14,21 +21,22 @@ export const partnerService = {
         facilityId?: string,
         options?: { includeBalances?: boolean }
     ): Promise<Partner[]> {
-        let query = supabase.from('vgvina_partners').select(`
-            *,
-            facilities:vgvina_partner_facilities(facility_id),
-            users:vgvina_partner_users(user_id)
-        `);
+        const rawData = await fetchAllRows<any>((from, to) => {
+            let query = supabase
+                .from('vgvina_partners')
+                .select(`
+                    *,
+                    facilities:vgvina_partner_facilities(facility_id),
+                    users:vgvina_partner_users(user_id)
+                `)
+                .order('id', { ascending: true })
+                .range(from, to);
 
-        if (type) {
-            query = query.eq('type', type);
-        }
-
-        const { data: rawData, error } = await query;
-        if (error) {
-            console.error('Error fetching partners:', error);
-            throw error;
-        }
+            if (type) {
+                query = query.eq('type', type);
+            }
+            return query;
+        });
 
         // Keep branch-assigned partners AND company-wide partners (zero rows in vgvina_partner_facilities)
         const data = facilityId
@@ -91,13 +99,16 @@ export const partnerService = {
 
         const totalsByPartner: Record<string, number> = {};
         const totalsByPartnerFacility: Record<string, number> = {};
+        const totalsByPartnerNullFacility: Record<string, number> = {};
 
-        function addPartnerAmount(pId: string, fId: string | null, amt: number) {
+        function addPartnerAmount(pId: string, fId: string | null, amt: number, includeInBranchIfNullFacility: boolean = false) {
             if (!pId) return;
             totalsByPartner[pId] = (totalsByPartner[pId] || 0) + amt;
             if (fId) {
                 const key = `${pId}_${fId}`;
                 totalsByPartnerFacility[key] = (totalsByPartnerFacility[key] || 0) + amt;
+            } else if (includeInBranchIfNullFacility) {
+                totalsByPartnerNullFacility[pId] = (totalsByPartnerNullFacility[pId] || 0) + amt;
             }
         }
 
@@ -123,15 +134,15 @@ export const partnerService = {
             const amt = Number(t.amount) || 0;
             if (p.type === 'CUSTOMER') {
                 if (t.type === 'INCOME') {
-                    addPartnerAmount(t.partner_id, t.facility_id, -amt);
+                    addPartnerAmount(t.partner_id, t.facility_id, -amt, true);
                 } else if (t.type === 'EXPENSE') {
-                    addPartnerAmount(t.partner_id, t.facility_id, amt);
+                    addPartnerAmount(t.partner_id, t.facility_id, amt, true);
                 }
             } else { // SUPPLIER
                 if (t.type === 'EXPENSE') {
-                    addPartnerAmount(t.partner_id, t.facility_id, -amt);
+                    addPartnerAmount(t.partner_id, t.facility_id, -amt, true);
                 } else if (t.type === 'INCOME') {
-                    addPartnerAmount(t.partner_id, t.facility_id, amt);
+                    addPartnerAmount(t.partner_id, t.facility_id, amt, true);
                 }
             }
         });
@@ -160,7 +171,7 @@ export const partnerService = {
             const pId = item.id;
             const totalBalance = totalsByPartner[pId] || 0;
             const balance = facilityId
-                ? (totalsByPartnerFacility[`${pId}_${facilityId}`] || 0)
+                ? ((totalsByPartnerFacility[`${pId}_${facilityId}`] || 0) + (totalsByPartnerNullFacility[pId] || 0))
                 : totalBalance;
 
             return {
@@ -183,6 +194,7 @@ export const partnerService = {
     },
 
     async createPartner(partner: Omit<Partner, 'id'>) {
+        const primaryUserId = toNullableBigIntId(partner.assigned_user_id ?? partner.assigned_user_ids?.[0]);
         const { data: newPartner, error: partnerError } = await supabase
             .from('vgvina_partners')
             .insert([{
@@ -192,7 +204,7 @@ export const partnerService = {
                 address: partner.address,
                 phone: partner.phone,
                 email: partner.email,
-                assigned_user_id: partner.assigned_user_id || null,
+                assigned_user_id: primaryUserId,
                 payment_term: partner.payment_term || null,
                 payment_due_days: partner.payment_due_days || 0
             }])
@@ -201,30 +213,28 @@ export const partnerService = {
 
         if (partnerError) throw partnerError;
 
-        // Insert junction tables
-        const promises = [];
-        if (partner.facility_ids?.length > 0) {
-            promises.push(supabase.from('vgvina_partner_facilities').insert(
-                partner.facility_ids.map(fId => ({ partner_id: newPartner.id, facility_id: fId }))
-            ));
-        }
-        if (partner.assigned_user_id) {
-            promises.push(supabase.from('vgvina_partner_users').insert([{
-                partner_id: newPartner.id,
-                user_id: partner.assigned_user_id
-            }]));
-        } else if (partner.assigned_user_ids?.length > 0) {
-            promises.push(supabase.from('vgvina_partner_users').insert(
-                partner.assigned_user_ids.map(uId => ({ partner_id: newPartner.id, user_id: uId }))
-            ));
+        const validFacilities = (partner.facility_ids || []).map(toNullableUuid).filter(Boolean) as string[];
+        if (validFacilities.length > 0) {
+            const res = await supabase.from('vgvina_partner_facilities').insert(
+                validFacilities.map(fId => ({ partner_id: newPartner.id, facility_id: fId }))
+            );
+            assertNoDbError(res, 'createPartner.facilities');
         }
 
-        await Promise.all(promises);
+        const userIds = primaryUserId
+            ? [primaryUserId]
+            : toBigIntIdArray(partner.assigned_user_ids);
+        if (userIds.length > 0) {
+            const res = await supabase.from('vgvina_partner_users').insert(
+                userIds.map(uId => ({ partner_id: newPartner.id, user_id: uId }))
+            );
+            assertNoDbError(res, 'createPartner.users');
+        }
+
         return newPartner;
     },
 
     async createPartners(partners: Omit<Partner, 'id'>[]) {
-        // Bulk implementation for imports (simpler, may not handle multi-assignments well without loop)
         const { data, error } = await supabase
             .from('vgvina_partners')
             .insert(partners.map(p => ({
@@ -234,63 +244,79 @@ export const partnerService = {
                 address: p.address,
                 phone: p.phone,
                 email: p.email,
-                assigned_user_id: p.assigned_user_id || null,
+                assigned_user_id: toNullableBigIntId(p.assigned_user_id),
                 payment_term: p.payment_term || null,
                 payment_due_days: p.payment_due_days || 0
             })))
             .select();
 
         if (error) throw error;
+
+        // Sync facility junction rows if provided on imported partners
+        const facilityRows: Array<{ partner_id: string; facility_id: string }> = [];
+        (data || []).forEach((created: any, idx: number) => {
+            const src = partners[idx];
+            const fIds = (src?.facility_ids || []).map(toNullableUuid).filter(Boolean) as string[];
+            fIds.forEach(fId => facilityRows.push({ partner_id: created.id, facility_id: fId }));
+        });
+        if (facilityRows.length > 0) {
+            const res = await supabase.from('vgvina_partner_facilities').insert(facilityRows);
+            assertNoDbError(res, 'createPartners.facilities');
+        }
+
         return data;
     },
 
     async updatePartner(id: string, partner: Partial<Partner>) {
+        const nextAssignedId =
+            partner.assigned_user_id !== undefined || partner.assigned_user_ids !== undefined
+                ? toNullableBigIntId(partner.assigned_user_id || partner.assigned_user_ids?.[0])
+                : undefined;
+
+        const updatePayload: Record<string, any> = {
+            name: partner.name,
+            type: partner.type,
+            tax_code: partner.tax_code,
+            address: partner.address,
+            phone: partner.phone,
+            email: partner.email,
+            payment_term: partner.payment_term || null,
+            payment_due_days: partner.payment_due_days || 0
+        };
+        if (nextAssignedId !== undefined) {
+            updatePayload.assigned_user_id = nextAssignedId;
+        }
+
         const { data: updatedPartner, error: partnerError } = await supabase
             .from('vgvina_partners')
-            .update({
-                name: partner.name,
-                type: partner.type,
-                tax_code: partner.tax_code,
-                address: partner.address,
-                phone: partner.phone,
-                email: partner.email,
-                assigned_user_id: partner.assigned_user_id || null,
-                payment_term: partner.payment_term || null,
-                payment_due_days: partner.payment_due_days || 0
-            })
+            .update(updatePayload)
             .eq('id', id)
             .select()
             .single();
 
         if (partnerError) throw partnerError;
 
-        // Sync junction tables
-        const promises = [];
-
-        // Sync facilities
         if (partner.facility_ids !== undefined) {
-            promises.push((async () => {
-                await supabase.from('vgvina_partner_facilities').delete().eq('partner_id', id);
-                if (partner.facility_ids.length > 0) {
-                    await supabase.from('vgvina_partner_facilities').insert(
-                        partner.facility_ids.map(fId => ({ partner_id: id, facility_id: fId }))
-                    );
-                }
-            })());
+            const delRes = await supabase.from('vgvina_partner_facilities').delete().eq('partner_id', id);
+            assertNoDbError(delRes, 'updatePartner.deleteFacilities');
+            const validFacilities = (partner.facility_ids || []).map(toNullableUuid).filter(Boolean) as string[];
+            if (validFacilities.length > 0) {
+                const insRes = await supabase.from('vgvina_partner_facilities').insert(
+                    validFacilities.map(fId => ({ partner_id: id, facility_id: fId }))
+                );
+                assertNoDbError(insRes, 'updatePartner.insertFacilities');
+            }
         }
 
-        // Sync users
-        if (partner.assigned_user_id !== undefined || partner.assigned_user_ids !== undefined) {
-            const uIdToAssign = partner.assigned_user_id || partner.assigned_user_ids?.[0];
-            promises.push((async () => {
-                await supabase.from('vgvina_partner_users').delete().eq('partner_id', id);
-                if (uIdToAssign) {
-                    await supabase.from('vgvina_partner_users').insert([{ partner_id: id, user_id: uIdToAssign }]);
-                }
-            })());
+        if (nextAssignedId !== undefined) {
+            const delRes = await supabase.from('vgvina_partner_users').delete().eq('partner_id', id);
+            assertNoDbError(delRes, 'updatePartner.deleteUsers');
+            if (nextAssignedId !== null) {
+                const insRes = await supabase.from('vgvina_partner_users').insert([{ partner_id: id, user_id: nextAssignedId }]);
+                assertNoDbError(insRes, 'updatePartner.insertUsers');
+            }
         }
 
-        await Promise.all(promises);
         return updatedPartner;
     },
 
@@ -336,88 +362,90 @@ export const partnerService = {
         if (partnerError) throw partnerError;
         const partnerType = partnerData?.type;
 
-        // 1. Fetch Sales Orders (increase receivable, COMPLETED/DELIVERED only)
-        let salesQuery = supabase
-            .from('vgvina_sales_orders')
-            .select('id, code, order_date, total_amount, notes')
-            .eq('customer_id', partnerId)
-            .in('status', ['COMPLETED', 'DELIVERED']);
-        if (facilityId) salesQuery = salesQuery.eq('facility_id', facilityId);
-
-        // 2. Fetch Purchase Orders (increase payable, COMPLETED/DELIVERED only)
-        let purchaseQuery = supabase
-            .from('vgvina_purchase_orders')
-            .select('id, code, order_date, total_amount, notes')
-            .eq('supplier_id', partnerId)
-            .in('status', ['COMPLETED', 'DELIVERED']);
-        if (facilityId) purchaseQuery = purchaseQuery.eq('facility_id', facilityId);
-
-        // 2b. Fetch ALL partner order IDs across all dates so cross-period returns are never dropped
-        let allSalesIdsQuery = supabase
-            .from('vgvina_sales_orders')
-            .select('id')
-            .eq('customer_id', partnerId)
-            .in('status', ['COMPLETED', 'DELIVERED']);
-        if (facilityId) allSalesIdsQuery = allSalesIdsQuery.eq('facility_id', facilityId);
-
-        let allPurchaseIdsQuery = supabase
-            .from('vgvina_purchase_orders')
-            .select('id')
-            .eq('supplier_id', partnerId)
-            .in('status', ['COMPLETED', 'DELIVERED']);
-        if (facilityId) allPurchaseIdsQuery = allPurchaseIdsQuery.eq('facility_id', facilityId);
-
-        // 3. Fetch Financial Transactions (decrease debt)
-        // Include company-wide bank payments (facility_id IS NULL) so branch statements don't hide centralized payments
-        let txnQuery = supabase
-            .from('vgvina_financial_transactions')
-            .select('id, code, transaction_date, amount, type, description, account:account_id ( name )')
-            .eq('partner_id', partnerId);
-        if (facilityId) {
-            txnQuery = txnQuery.or(`facility_id.eq.${facilityId},facility_id.is.null`);
-        }
-
-        // 4. Fetch Return Vouchers (decrease debt)
-        let returnQuery = supabase
-            .from('vgvina_return_vouchers')
-            .select(`
-                id, code, return_date, return_fee, discount, status, notes, handling_method, related_order_id,
-                items:vgvina_return_voucher_items ( quantity, price )
-            `)
-            .in('status', ['COMPLETED', 'APPROVED']);
-
-        // Apply only upper bound in SQL so pre-period movements are accumulated into Opening Balance accurately
         const dbToDate = normalizeDbEndDate(toDate);
-        if (dbToDate) {
-            salesQuery = salesQuery.lte('order_date', dbToDate);
-            purchaseQuery = purchaseQuery.lte('order_date', dbToDate);
-            txnQuery = txnQuery.lte('transaction_date', dbToDate);
-            returnQuery = returnQuery.lte('return_date', dbToDate);
-        }
 
-        const [sales, purchases, txns, returns, allSalesIdsRes, allPurchaseIdsRes] = await Promise.all([
-            salesQuery,
-            purchaseQuery,
-            txnQuery,
-            returnQuery,
-            allSalesIdsQuery,
-            allPurchaseIdsQuery
+        const [salesRows, purchaseRows, txnsRows, allSalesIdsRows, allPurchaseIdsRows] = await Promise.all([
+            fetchAllRows<any>((from, to) => {
+                let q = supabase
+                    .from('vgvina_sales_orders')
+                    .select('id, code, order_date, total_amount, notes')
+                    .eq('customer_id', partnerId)
+                    .in('status', ['COMPLETED', 'DELIVERED'])
+                    .order('id', { ascending: true })
+                    .range(from, to);
+                if (facilityId) q = q.eq('facility_id', facilityId);
+                if (dbToDate) q = q.lte('order_date', dbToDate);
+                return q;
+            }),
+            fetchAllRows<any>((from, to) => {
+                let q = supabase
+                    .from('vgvina_purchase_orders')
+                    .select('id, code, order_date, total_amount, notes')
+                    .eq('supplier_id', partnerId)
+                    .in('status', ['COMPLETED', 'DELIVERED'])
+                    .order('id', { ascending: true })
+                    .range(from, to);
+                if (facilityId) q = q.eq('facility_id', facilityId);
+                if (dbToDate) q = q.lte('order_date', dbToDate);
+                return q;
+            }),
+            fetchAllRows<any>((from, to) => {
+                let q = supabase
+                    .from('vgvina_financial_transactions')
+                    .select('id, code, transaction_date, amount, type, description, account:account_id ( name )')
+                    .eq('partner_id', partnerId)
+                    .order('id', { ascending: true })
+                    .range(from, to);
+                if (facilityId) q = q.or(`facility_id.eq.${facilityId},facility_id.is.null`);
+                if (dbToDate) q = q.lte('transaction_date', dbToDate);
+                return q;
+            }),
+            fetchAllRows<any>((from, to) => {
+                let q = supabase
+                    .from('vgvina_sales_orders')
+                    .select('id')
+                    .eq('customer_id', partnerId)
+                    .in('status', ['COMPLETED', 'DELIVERED'])
+                    .order('id', { ascending: true })
+                    .range(from, to);
+                if (facilityId) q = q.eq('facility_id', facilityId);
+                return q;
+            }),
+            fetchAllRows<any>((from, to) => {
+                let q = supabase
+                    .from('vgvina_purchase_orders')
+                    .select('id')
+                    .eq('supplier_id', partnerId)
+                    .in('status', ['COMPLETED', 'DELIVERED'])
+                    .order('id', { ascending: true })
+                    .range(from, to);
+                if (facilityId) q = q.eq('facility_id', facilityId);
+                return q;
+            })
         ]);
 
-        if (sales.error) throw sales.error;
-        if (purchases.error) throw purchases.error;
-        if (txns.error) throw txns.error;
-        if (returns.error) throw returns.error;
-        if (allSalesIdsRes.error) throw allSalesIdsRes.error;
-        if (allPurchaseIdsRes.error) throw allPurchaseIdsRes.error;
+        const salesOrderIds = new Set((allSalesIdsRows || []).map(s => s.id));
+        const purchaseOrderIds = new Set((allPurchaseIdsRows || []).map(p => p.id));
+        const allPartnerOrderIds = [...salesOrderIds, ...purchaseOrderIds];
 
-        const salesOrderIds = new Set((allSalesIdsRes.data || []).map(s => s.id));
-        const purchaseOrderIds = new Set((allPurchaseIdsRes.data || []).map(p => p.id));
+        const partnerReturns = await fetchInChunks<any>(allPartnerOrderIds, async (chunk) => {
+            let q = supabase
+                .from('vgvina_return_vouchers')
+                .select(`
+                    id, code, return_date, return_fee, discount, status, notes, handling_method, related_order_id,
+                    items:vgvina_return_voucher_items ( quantity, price )
+                `)
+                .in('related_order_id', chunk)
+                .in('status', ['COMPLETED', 'APPROVED']);
+            if (dbToDate) q = q.lte('return_date', dbToDate);
+            const { data, error } = await q;
+            if (error) throw error;
+            return data || [];
+        });
 
-        // Filter returns that are related to ANY of this partner's sales or purchase orders
-        const partnerReturns = (returns.data || []).filter(r => 
-            salesOrderIds.has(r.related_order_id) || purchaseOrderIds.has(r.related_order_id)
-        );
+        const sales = { data: salesRows };
+        const purchases = { data: purchaseRows };
+        const txns = { data: txnsRows };
 
         const returnsActivities = partnerReturns
             .filter(r => r.status === 'COMPLETED' || r.status === 'APPROVED')
@@ -505,40 +533,43 @@ export const partnerService = {
     },
 
     async transferPartner(partnerId: string, toUserId: string, reason: string, currentUserId: string): Promise<void> {
-        // 1. Lấy thông tin sale hiện tại của khách hàng trước khi chuyển giao
+        const cleanToUserId = toNullableBigIntId(toUserId);
+        if (!cleanToUserId) {
+            throw new Error("Nhân viên nhận bàn giao không hợp lệ.");
+        }
+        const cleanCreatorId = toNullableBigIntId(currentUserId);
+
         const { data: partnerData, error: fetchError } = await supabase
             .from('vgvina_partners')
             .select('assigned_user_id')
             .eq('id', partnerId)
             .single();
         if (fetchError) throw fetchError;
-        const fromUserId = partnerData?.assigned_user_id || null;
+        const fromUserId = toNullableBigIntId(partnerData?.assigned_user_id);
 
-        // Nếu sale mới trùng sale cũ thì không làm gì
-        if (fromUserId && String(fromUserId) === String(toUserId)) {
+        if (fromUserId !== null && fromUserId === cleanToUserId) {
             throw new Error("Không thể chuyển giao cho cùng một nhân viên Sale phụ trách hiện tại.");
         }
 
-        // 2. Thực hiện cập nhật đối tác
         const { error: updateError } = await supabase
             .from('vgvina_partners')
-            .update({ assigned_user_id: toUserId })
+            .update({ assigned_user_id: cleanToUserId })
             .eq('id', partnerId);
         if (updateError) throw updateError;
 
-        // 3. Đồng bộ bảng phụ vgvina_partner_users
-        await supabase.from('vgvina_partner_users').delete().eq('partner_id', partnerId);
-        await supabase.from('vgvina_partner_users').insert([{ partner_id: partnerId, user_id: toUserId }]);
+        const delRes = await supabase.from('vgvina_partner_users').delete().eq('partner_id', partnerId);
+        assertNoDbError(delRes, 'transferPartner.deleteUsers');
+        const insRes = await supabase.from('vgvina_partner_users').insert([{ partner_id: partnerId, user_id: cleanToUserId }]);
+        assertNoDbError(insRes, 'transferPartner.insertUsers');
 
-        // 4. Lưu log lịch sử chuyển giao
         const { error: logError } = await supabase
             .from('vgvina_partner_transfers')
             .insert([{
                 partner_id: partnerId,
                 from_user_id: fromUserId,
-                to_user_id: toUserId,
+                to_user_id: cleanToUserId,
                 reason: reason,
-                created_by: currentUserId
+                created_by: cleanCreatorId
             }]);
         if (logError) throw logError;
     },

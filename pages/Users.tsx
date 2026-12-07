@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { SearchIcon, NguoiDungIcon, EditIcon, DeleteIcon } from '../components/icons/Icons';
+import { Link } from 'react-router-dom';
+import { SearchIcon, NguoiDungIcon, EditIcon, DeleteIcon, ChevronLeftIcon } from '../components/icons/Icons';
 import { useNotification } from '../contexts/NotificationContext';
 import { userService } from '../src/services/userService';
 import { facilityService, Facility } from '../src/services/facilityService';
@@ -8,6 +9,7 @@ import EditUserModal from '../components/modals/EditUserModal';
 import AddUserModal from '../components/modals/AddUserModal';
 import ChangePasswordModal from '../components/modals/ChangePasswordModal';
 import { supabase } from '../src/supabaseClient';
+import { isHkdSite } from '../src/utils/tenant';
 
 // --- Modal Components ---
 
@@ -94,7 +96,18 @@ const FacilityDropdown: React.FC<{
     const facility = facilities.find(f => f.name === facilityName);
 
     try {
-      await userService.assignFacilities(userId, facility?.id ? [facility.id] : [], facility?.id);
+      // Preserve existing secondary facilities when changing the primary facility
+      const { data: existingRows } = await supabase
+        .from('vgvina_user_facilities')
+        .select('facility_id, is_primary')
+        .eq('user_id', userId);
+      const secondaryIds = (existingRows || [])
+        .filter((r: any) => !r.is_primary && r.facility_id)
+        .map((r: any) => String(r.facility_id));
+      const mergedIds = facility?.id
+        ? Array.from(new Set([facility.id, ...secondaryIds]))
+        : secondaryIds;
+      await userService.assignFacilities(userId, mergedIds, facility?.id || mergedIds[0]);
       onUpdate();
     } catch (error) {
       console.error('Failed to update facility:', error);
@@ -202,7 +215,11 @@ const Users: React.FC = () => {
         .from('vgvina_roles')
         .select('id, name, display_name')
         .order('created_at', { ascending: true });
-      if (!error && data) setRoles(data);
+      if (error) {
+        console.error('Failed to fetch roles:', error);
+        return;
+      }
+      if (data) setRoles(data);
     } catch (err) {
       console.error('Failed to fetch roles:', err);
     }
@@ -255,12 +272,12 @@ const Users: React.FC = () => {
    */
   const handleChangePassword = async (password: string) => {
     if (memberToChangePassword) {
-      if (!memberToChangePassword.email) {
+      if (!isHkdSite() && !memberToChangePassword.email) {
         showNotification("Thành viên này không có email, không thể đổi mật khẩu qua hệ thống.", 'warning');
         return;
       }
       try {
-        await userService.updateUserPassword(memberToChangePassword.email, password);
+        await userService.updateUserPassword(memberToChangePassword.email || '', password, memberToChangePassword.id);
         showNotification('Đổi mật khẩu thành công!', 'success');
         setIsChangePasswordModalOpen(false);
         setMemberToChangePassword(null);
@@ -387,8 +404,15 @@ const Users: React.FC = () => {
     <>
       <div className="bg-gray-100 min-h-full">
         <div className="bg-[#0066cc] text-white p-6 shadow-md">
-          <h1 className="text-2xl font-bold">Quản lý thành viên</h1>
-          <p className="mt-1">Phê duyệt, phân quyền và quản lý tài khoản nhân viên</p>
+          <div className="flex items-center gap-3">
+            <Link to="/admin" className="p-1.5 rounded-full hover:bg-white/20 transition-colors" title="Quay lại Quản lý dữ liệu">
+              <ChevronLeftIcon />
+            </Link>
+            <div>
+              <h1 className="text-2xl font-bold">Quản lý thành viên</h1>
+              <p className="mt-1">Phê duyệt, phân quyền và quản lý tài khoản nhân viên</p>
+            </div>
+          </div>
         </div>
         <div className="p-4 sm:p-6">
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-4">

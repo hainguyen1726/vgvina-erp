@@ -1,6 +1,13 @@
-import * as XLSX from 'xlsx-js-style';
 import { numberToWords } from './numberToWords';
 import { getCompanyInfo } from './companyInfo';
+
+let xlsxModulePromise: Promise<typeof import('xlsx-js-style')> | null = null;
+const loadXlsx = () => {
+    if (!xlsxModulePromise) {
+        xlsxModulePromise = import('xlsx-js-style');
+    }
+    return xlsxModulePromise;
+};
 
 export const getCompanyUnitHeader = () => {
     const company = getCompanyInfo();
@@ -18,15 +25,74 @@ export const getFileNameWithPrefix = (fileName: string) => {
     return `${prefix}${fileName}`;
 };
 
+const parseStatementDisplayDate = (raw: unknown): number | null => {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const vnMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+    if (vnMatch) {
+        const day = Number(vnMatch[1]);
+        const month = Number(vnMatch[2]) - 1;
+        const year = Number(vnMatch[3]);
+        const hour = Number(vnMatch[4] || 0);
+        const min = Number(vnMatch[5] || 0);
+        const sec = Number(vnMatch[6] || 0);
+        return Date.UTC(year, month, day, hour, min, sec);
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isNaN(parsed) ? null : parsed;
+};
+
+const isOpeningStatementRow = (item: any): boolean =>
+    Boolean(
+        item?.isOpening ||
+        item?.['Mã'] === 'ĐẦU KỲ' ||
+        String(item?.['Mô tả'] || '').startsWith('Số dư đầu kỳ')
+    );
+
+export const normalizePartnerStatementExportData = (data: any[]) => {
+    const safeData = Array.isArray(data) ? data : [];
+    const firstTs = safeData.length >= 2 ? parseStatementDisplayDate(safeData[0]?.['Ngày']) : null;
+    const lastTs = safeData.length >= 2 ? parseStatementDisplayDate(safeData[safeData.length - 1]?.['Ngày']) : null;
+    const isReverseDisplayOrder =
+        safeData.length >= 2 &&
+        (isOpeningStatementRow(safeData[safeData.length - 1]) ||
+            (!isOpeningStatementRow(safeData[0]) && firstTs !== null && lastTs !== null && firstTs > lastTs));
+
+    const chronologicalData = isReverseDisplayOrder ? [...safeData].reverse() : safeData;
+
+    let totalIncrease = 0;
+    let totalDecrease = 0;
+    for (const item of chronologicalData) {
+        if (!isOpeningStatementRow(item)) {
+            totalIncrease += Number(item?.['Tăng'] || 0);
+            totalDecrease += Number(item?.['Giảm'] || 0);
+        }
+    }
+
+    const closingBalance = chronologicalData.length > 0
+        ? Number(chronologicalData[chronologicalData.length - 1]?.['Dư'] || 0)
+        : 0;
+
+    return {
+        chronologicalData,
+        totalIncrease,
+        totalDecrease,
+        closingBalance,
+    };
+};
+
 export const excelUtils = {
-    exportToExcel: <T>(data: T[], fileName: string, sheetName: string = 'Sheet1') => {
+    exportToExcel: async <T>(data: T[], fileName: string, sheetName: string = 'Sheet1') => {
+        const XLSX = await loadXlsx();
         const worksheet = XLSX.utils.json_to_sheet(data);
         const workbook = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
         XLSX.writeFile(workbook, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportTemplate: (columns: string[], fileName: string) => {
+    exportTemplate: async (columns: string[], fileName: string) => {
+        const XLSX = await loadXlsx();
         const worksheet = XLSX.utils.aoa_to_sheet([columns]);
         const workbook = XLSX.utils.book_new();
 
@@ -59,7 +125,8 @@ export const excelUtils = {
         XLSX.writeFile(workbook, `${getFileNameWithPrefix(fileName)}_Template.xlsx`);
     },
 
-    readExcel: (file: File): Promise<any[]> => {
+    readExcel: async (file: File): Promise<any[]> => {
+        const XLSX = await loadXlsx();
         return new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = (e) => {
@@ -79,13 +146,14 @@ export const excelUtils = {
         });
     },
 
-    exportProductSalesStyled: (
+    exportProductSalesStyled: async (
         data: any[],
         fileName: string,
         dateFrom: string,
         dateTo: string,
         facilityName: string = 'Tất cả'
     ) => {
+        const XLSX = await loadXlsx();
         // Prepare the workbook and worksheet
         const wb = XLSX.utils.book_new();
 
@@ -245,13 +313,14 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportInventorySummaryStyled: (
+    exportInventorySummaryStyled: async (
         data: any[],
         fileName: string,
         dateFrom: string,
         dateTo: string,
         facilityName: string = 'Tất cả'
     ) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
 
         const now = new Date();
@@ -379,11 +448,12 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportPartnersStyled: (
+    exportPartnersStyled: async (
         data: any[],
         fileName: string,
         facilityName: string = 'Tất cả'
     ) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
 
         const now = new Date();
@@ -526,11 +596,12 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportDebtsStyled: (
+    exportDebtsStyled: async (
         data: any[],
         fileName: string,
         facilityName: string = 'Tất cả'
     ) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
 
         const now = new Date();
@@ -681,12 +752,13 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportPartnerStatementStyled: (
+    exportPartnerStatementStyled: async (
         data: any[],
         fileName: string,
         partnerName: string,
         facilityName: string = 'Tất cả'
     ) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
 
         const now = new Date();
@@ -718,16 +790,17 @@ export const excelUtils = {
             ['STT', 'Ngày', 'Mã chứng từ', 'Mô tả', 'Phát sinh tăng (Nợ)', 'Phát sinh giảm (Có)', 'Số dư', 'Ghi chú']
         ];
 
-        let totalIncrease = 0;
-        let totalDecrease = 0;
+        const {
+            chronologicalData,
+            totalIncrease,
+            totalDecrease,
+            closingBalance
+        } = normalizePartnerStatementExportData(data);
 
-        const rows = data.map((item, index) => {
+        const rows = chronologicalData.map((item, index) => {
             const inc = Number(item['Tăng'] || 0);
             const dec = Number(item['Giảm'] || 0);
             const bal = Number(item['Dư'] || 0);
-
-            totalIncrease += inc;
-            totalDecrease += dec;
 
             return [
                 index + 1,
@@ -744,10 +817,10 @@ export const excelUtils = {
         wsData.push(...rows);
 
         // Add summary at the bottom
-        const summaryStartRow = 6 + data.length;
+        const summaryStartRow = 6 + chronologicalData.length;
         wsData.push([]);
         wsData.push(['', '', '', 'Cộng phát sinh:', totalIncrease, totalDecrease, '', '']);
-        wsData.push(['', '', '', 'Số dư cuối kỳ:', '', '', data.length > 0 ? Number(data[data.length - 1]['Dư'] || 0) : 0, '']);
+        wsData.push(['', '', '', 'Số dư cuối kỳ:', '', '', closingBalance, '']);
 
         const ws = XLSX.utils.aoa_to_sheet(wsData);
         const range = XLSX.utils.decode_range(ws['!ref']!);
@@ -842,12 +915,13 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportInventoryCard: (
+    exportInventoryCard: async (
         product: any,
         history: any[],
         fileName: string,
         facilityName: string = 'Tất cả'
     ) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
 
         const now = new Date();
@@ -983,11 +1057,12 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportInventoryList: (
+    exportInventoryList: async (
         data: any[],
         fileName: string,
         facilityName: string = 'Tất cả'
     ) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
 
         const now = new Date();
@@ -1128,11 +1203,12 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportOrdersKiotVietStyle: (
+    exportOrdersKiotVietStyle: async (
         data: any[],
         fileName: string,
         isExport: boolean
     ) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
 
         const headerRowStyle = {
@@ -1294,7 +1370,8 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportReturnVoucherStyled: (item: any) => {
+    exportReturnVoucherStyled: async (item: any) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
         const now = new Date();
         const currentDateStr = `${now.getDate().toString().padStart(2, '0')}/${(now.getMonth() + 1).toString().padStart(2, '0')}/${now.getFullYear()} ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
@@ -1388,12 +1465,13 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(item.code)}_TraHang.xlsx`);
     },
 
-    exportDebtAgingReport: (
+    exportDebtAgingReport: async (
         customerData: any[],
         saleData: any[],
         fileName: string,
         facilityName: string = 'Tất cả'
     ) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
         const now = new Date();
         const currentDateStr = `${now.getDate().toString().padStart(2, '0')}/${(now.getMonth() + 1).toString().padStart(2, '0')}/${now.getFullYear()} ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
@@ -1635,7 +1713,8 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportReturnVouchersListStyled: (data: any[], facilityName: string = 'Tất cả') => {
+    exportReturnVouchersListStyled: async (data: any[], facilityName: string = 'Tất cả') => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
         const now = new Date();
         const currentDateStr = `${now.getDate().toString().padStart(2, '0')}/${(now.getMonth() + 1).toString().padStart(2, '0')}/${now.getFullYear()} ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
@@ -1727,11 +1806,12 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix('BaoCao_TraHang_' + now.getDate().toString().padStart(2, '0'))}${(now.getMonth() + 1).toString().padStart(2, '0')}${now.getFullYear()}.xlsx`);
     },
 
-    exportFinancialTransactionsStyled: (
+    exportFinancialTransactionsStyled: async (
         data: any[],
         fileName: string,
         facilityName: string = 'Tất cả'
     ) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
         const now = new Date();
         const currentDateStr = `${now.getDate().toString().padStart(2, '0')}/${(now.getMonth() + 1).toString().padStart(2, '0')}/${now.getFullYear()} ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
@@ -1901,7 +1981,8 @@ export const excelUtils = {
         XLSX.writeFile(wb, `${getFileNameWithPrefix(fileName)}.xlsx`);
     },
 
-    exportIncomeExpenseVoucherStyled: (item: any) => {
+    exportIncomeExpenseVoucherStyled: async (item: any) => {
+        const XLSX = await loadXlsx();
         const wb = XLSX.utils.book_new();
         const now = new Date();
         const currentDateStr = `${now.getDate().toString().padStart(2, '0')}/${(now.getMonth() + 1).toString().padStart(2, '0')}/${now.getFullYear()} ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;

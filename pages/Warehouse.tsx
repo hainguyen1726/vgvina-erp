@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { formatDateTime, formatDate, getTodayYYYYMMDD } from '../src/utils/dateUtils';
-import { isManagerUser } from '../src/utils/rbac';
+import { isManagerUser, resolveScopedFacilityId } from '../src/utils/rbac';
 import FilterBar from '../components/ui/FilterBar';
 import SummaryCard from '../components/ui/SummaryCard';
 import Pagination from '../components/ui/Pagination';
@@ -299,9 +299,11 @@ interface ProductDetailModalProps {
     onExport: (product: Product) => void;
     canEdit: boolean;
     canDelete: boolean;
+    isManager: boolean;
+    allowedFacilityIds: string[];
 }
 
-const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product, onClose, onEdit, onDelete, onHistory, onTheKho, onExport, canEdit, canDelete }) => {
+const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product, onClose, onEdit, onDelete, onHistory, onTheKho, onExport, canEdit, canDelete, isManager, allowedFacilityIds }) => {
     React.useEffect(() => {
         const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
         if (product) window.addEventListener('keydown', handleEsc);
@@ -342,7 +344,10 @@ const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product, onClos
                         <h4 className="font-semibold text-gray-700 mb-2 text-sm">Tồn kho theo chi nhánh</h4>
                         <ul className="space-y-2 text-sm">
                             {(() => {
-                                const list = ((product as any).inventoryByFacility || []) as { facility_id: string; facility_name: string; quantity: number }[];
+                                const rawList = ((product as any).inventoryByFacility || []) as { facility_id: string; facility_name: string; quantity: number }[];
+                                const list = isManager
+                                    ? rawList
+                                    : rawList.filter(inv => allowedFacilityIds.includes(inv.facility_id));
                                 if (list.length === 0) {
                                     return (
                                         <li className="flex justify-between items-center bg-gray-50 p-2 rounded-md">
@@ -390,9 +395,7 @@ const Warehouse: React.FC = () => {
     const [loading, setLoading] = useState(true);
 
     const resolveWarehouseFacilityFilter = () =>
-        selectedFacilityId === null
-            ? (isManagerUser(currentUser) ? undefined : '00000000-0000-0000-0000-000000000000')
-            : selectedFacilityId;
+        resolveScopedFacilityId(selectedFacilityId, currentUser);
 
     useEffect(() => {
         const fetchInitialData = async () => {
@@ -416,11 +419,11 @@ const Warehouse: React.FC = () => {
                     );
                 }
 
-                const [cats, data, costStats] = await Promise.all([
+                const [cats, data] = await Promise.all([
                     categoryService.getProductCategories(),
                     productService.getProducts(facilityFilter),
-                    productService.getInventoryValueAtCost(facilityFilter),
                 ]);
+                const costStats = await productService.getInventoryValueAtCost(facilityFilter, data);
                 setCategories(cats);
                 setProducts(data);
                 setStockValueAtCost(costStats.totalValue);
@@ -531,10 +534,8 @@ const Warehouse: React.FC = () => {
                     // Map back to our Product type if needed, or just re-fetch
                     // For now, let's just re-fetch to be safe and accurate
                     const facilityFilter = resolveWarehouseFacilityFilter();
-                    const [data, costStats] = await Promise.all([
-                        productService.getProducts(facilityFilter),
-                        productService.getInventoryValueAtCost(facilityFilter),
-                    ]);
+                    const data = await productService.getProducts(facilityFilter);
+                    const costStats = await productService.getInventoryValueAtCost(facilityFilter, data);
                     setProducts(data);
                     setStockValueAtCost(costStats.totalValue);
                     showNotification('Thêm sản phẩm mới thành công', 'success');
@@ -569,9 +570,13 @@ const Warehouse: React.FC = () => {
     const handleExport = async (product: Product) => {
         try {
             showNotification(`Đang chuẩn bị dữ liệu thẻ kho cho ${product.name}...`, 'info');
-            const history = await productService.getInventoryMovementHistory(product.id);
+            const facilityFilter = resolveWarehouseFacilityFilter();
+            const history = await productService.getInventoryMovementHistory(product.id, facilityFilter);
+            const warehouseLabel = selectedFacilityId
+                ? (facilities.find(f => f.id === selectedFacilityId)?.name || product.warehouse || 'Chi nhánh')
+                : (product.warehouse || 'Tất cả');
 
-            excelUtils.exportInventoryCard(product, history || [], `TheKho_${product.sku}`, product.warehouse || 'Tất cả');
+            await excelUtils.exportInventoryCard(product, history || [], `TheKho_${product.sku}`, warehouseLabel);
             showNotification(`Đã xuất thẻ kho cho sản phẩm ${product.name}.`, 'success');
         } catch (error: any) {
             console.error("Export failed:", error);
@@ -588,10 +593,8 @@ const Warehouse: React.FC = () => {
             const changed = results.filter(r => r.old_quantity !== r.new_quantity);
             // Reload products after sync
             const facilityFilter = resolveWarehouseFacilityFilter();
-            const [data, costStats] = await Promise.all([
-                productService.getProducts(facilityFilter),
-                productService.getInventoryValueAtCost(facilityFilter),
-            ]);
+            const data = await productService.getProducts(facilityFilter);
+            const costStats = await productService.getInventoryValueAtCost(facilityFilter, data);
             setProducts(data);
             setStockValueAtCost(costStats.totalValue);
             if (changed.length > 0) {
@@ -663,10 +666,8 @@ const Warehouse: React.FC = () => {
 
                 // Refresh list
                 const facilityFilter = resolveWarehouseFacilityFilter();
-                const [freshData, costStats] = await Promise.all([
-                    productService.getProducts(facilityFilter),
-                    productService.getInventoryValueAtCost(facilityFilter),
-                ]);
+                const freshData = await productService.getProducts(facilityFilter);
+                const costStats = await productService.getInventoryValueAtCost(facilityFilter, freshData);
                 setProducts(freshData);
                 setStockValueAtCost(costStats.totalValue);
             } else {
@@ -721,13 +722,22 @@ const Warehouse: React.FC = () => {
             <TableActions
                 onSearch={setSearchTerm}
                 searchPlaceholder="Tìm theo mã hoặc tên sản phẩm..."
-                primaryActions={[
-                    ...(canCreateProduct ? [{ label: 'Thêm sản phẩm', icon: <PlusIcon />, onClick: handleOpenCreate }] : []),
-                    ...(isManagerUser(currentUser) || can('inventory', 'create') || can('sales_orders', 'create') ? [{ label: 'Tạo phiếu', icon: <PlusIcon />, onClick: () => { }, subActions: [{ label: 'Phiếu thu/chi', onClick: () => handleOpenVoucherModal('income-expense-voucher') }, { label: 'Phiếu nhập hàng', onClick: () => handleOpenVoucherModal('purchase-order') }, { label: 'Phiếu xuất hàng', onClick: () => handleOpenVoucherModal('delivery-note') }, { label: 'Thông báo công nợ khách', onClick: () => handleOpenVoucherModal('debt-notice') }, { label: 'Phiếu thanh lý', onClick: () => handleOpenVoucherModal('liquidation') }] }] : []),
-                    ...(canCreateProduct || canEdit ? [{ label: 'Import Excel', icon: <ExcelIcon />, onClick: handleImportClick, variant: 'secondary' as const }] : []),
-                    { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportAll, variant: 'secondary' },
-                    ...(currentUser?.is_admin ? [{ label: isSyncing ? 'Đang đồng bộ...' : '🔄 Đồng bộ tồn kho', onClick: handleSyncInventory, variant: 'secondary' as const }] : [])
-                ]}
+                primaryActions={(() => {
+                    const voucherSubActions = [
+                        ...(can('finance', 'create') ? [{ label: 'Phiếu thu/chi', onClick: () => handleOpenVoucherModal('income-expense-voucher') }] : []),
+                        ...(can('purchase_orders', 'create') ? [{ label: 'Phiếu nhập hàng', onClick: () => handleOpenVoucherModal('purchase-order') }] : []),
+                        ...(can('sales_orders', 'create') ? [{ label: 'Phiếu xuất hàng', onClick: () => handleOpenVoucherModal('delivery-note') }] : []),
+                        ...(can('debt', 'view') || can('debt', 'create') ? [{ label: 'Thông báo công nợ khách', onClick: () => handleOpenVoucherModal('debt-notice') }] : []),
+                        ...(can('inventory', 'create') ? [{ label: 'Phiếu hủy / thanh lý', onClick: () => handleOpenVoucherModal('scrapping-voucher') }] : []),
+                    ];
+                    return [
+                        ...(canCreateProduct ? [{ label: 'Thêm sản phẩm', icon: <PlusIcon />, onClick: handleOpenCreate }] : []),
+                        ...(voucherSubActions.length > 0 ? [{ label: 'Tạo phiếu', icon: <PlusIcon />, onClick: () => { }, subActions: voucherSubActions }] : []),
+                        ...(canCreateProduct || canEdit ? [{ label: 'Import Excel', icon: <ExcelIcon />, onClick: handleImportClick, variant: 'secondary' as const }] : []),
+                        { label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportAll, variant: 'secondary' as const },
+                        ...(currentUser?.is_admin ? [{ label: isSyncing ? 'Đang đồng bộ...' : '🔄 Đồng bộ tồn kho', onClick: handleSyncInventory, variant: 'secondary' as const }] : [])
+                    ];
+                })()}
                 columns={allColumns} visibleColumns={visibleColumns} onVisibleColumnsChange={setVisibleColumns}
             />
 
@@ -813,7 +823,25 @@ const Warehouse: React.FC = () => {
             <VoucherModal isOpen={voucherModal.isOpen} voucherType={voucherModal.type} onClose={handleCloseVoucherModal} />
 
             {/* Detail, Edit, History, and Confirmation Modals */}
-            <ProductDetailModal product={detailModalItem} onClose={() => setDetailModalItem(null)} onEdit={handleOpenEdit} onDelete={handleDeleteClick} onHistory={handleOpenHistory} onTheKho={handleOpenTheKho} onExport={handleExport} canEdit={canEdit} canDelete={canDelete} />
+            <ProductDetailModal
+                product={detailModalItem}
+                onClose={() => setDetailModalItem(null)}
+                onEdit={handleOpenEdit}
+                onDelete={handleDeleteClick}
+                onHistory={handleOpenHistory}
+                onTheKho={handleOpenTheKho}
+                onExport={handleExport}
+                canEdit={canEdit}
+                canDelete={canDelete}
+                isManager={isManagerUser(currentUser)}
+                allowedFacilityIds={Array.from(
+                    new Set([
+                        ...(currentUser?.assigned_facilities || []).map(f => String(f.id)),
+                        ...(currentUser?.facility_id ? [String(currentUser.facility_id)] : []),
+                        ...facilities.filter(f => (availableBranches || []).includes(f.name)).map(f => String(f.id)),
+                    ])
+                )}
+            />
             <EditProductModal
                 isOpen={!!editModalItem || isAddingNew}
                 onClose={() => { setEditModalItem(null); setIsAddingNew(false); }}

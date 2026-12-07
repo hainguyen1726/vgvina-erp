@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
-import { formatDate, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange } from '../src/utils/dateUtils';
-import { isManagerUser, getScopedEmployeeFilter } from '../src/utils/rbac';
+import { formatDate, formatDateTime, formatDateToYYYYMMDD, getTimeFilterDateRange, isDateInFilterRange, getTodayYYYYMMDD } from '../src/utils/dateUtils';
+import { isManagerUser, getScopedEmployeeFilter, resolveScopedFacilityId } from '../src/utils/rbac';
+import { excelUtils } from '../src/utils/excelUtils';
 import { isVirtualDebtTransaction } from '../src/utils/dataVisibilityCore';
 import FilterBar from '../components/ui/FilterBar';
 import { FinancialTransaction, TransactionType } from '../types';
@@ -195,14 +196,15 @@ const ReportIncomeExpensePartner: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, [currentUser?.id]);
+  }, [currentUser?.id, selectedFacilityId]);
 
   const fetchData = async () => {
     try {
       setLoading(true);
       const employeeIdFilter = getScopedEmployeeFilter(currentUser, 'finance');
+      const scopedFacility = resolveScopedFacilityId(selectedFacilityId, currentUser);
       const [transactionsData, accountsData] = await Promise.all([
-        transactionService.getTransactions('All', undefined, undefined, employeeIdFilter),
+        transactionService.getTransactions('All', undefined, scopedFacility, employeeIdFilter),
         accountService.getAccounts()
       ]);
       const cashOnlyTxns = transactionsData.filter(t => !isVirtualDebtTransaction(t));
@@ -396,6 +398,41 @@ const ReportIncomeExpensePartner: React.FC = () => {
     setTransactionToEdit(null);
   };
 
+  const handleExportSummary = async () => {
+    if (partnerData.length === 0) {
+      showNotification('Không có dữ liệu để xuất Excel.', 'warning');
+      return;
+    }
+    const rows = partnerData.map((p, idx) => ({
+      'STT': idx + 1,
+      'Đối tượng': p.name,
+      'Dòng tiền thuần (Thu - Chi)': p.total,
+    }));
+    await excelUtils.exportToExcel(rows, `ThuChiTheoDoiTuong_${getTodayYYYYMMDD()}`, 'TheoDoiTuong');
+    showNotification('Đã xuất báo cáo thu chi theo đối tượng ra Excel.', 'success');
+  };
+
+  const handleExportPartnerDetail = async () => {
+    if (!selectedPartner || sortedTransactions.length === 0) {
+      showNotification('Không có giao dịch để xuất Excel.', 'warning');
+      return;
+    }
+    const rows = sortedTransactions.map(t => ({
+      'Mã phiếu': t.code,
+      'Thời gian': formatDateTime(t.transaction_date),
+      'Loại': t.type === TransactionType.INCOME ? 'Thu' : 'Chi',
+      'Mô tả': t.description || '',
+      'Người nộp/nhận': t.partner_name || selectedPartner.name,
+      'Chi nhánh': t.facility_name || '',
+      'Tài khoản': t.account_name || '',
+      'Nhân viên': (t.employee_names || []).join(', '),
+      'Danh mục': t.category || '',
+      'Giá trị': t.type === TransactionType.INCOME ? t.amount : -t.amount,
+    }));
+    await excelUtils.exportFinancialTransactionsStyled(rows, `ChiTietDoiTuong_${selectedPartner.name}_${getTodayYYYYMMDD()}`, selectedBranch || 'Tất cả');
+    showNotification(`Đã xuất chi tiết đối tượng "${selectedPartner.name}" ra Excel.`, 'success');
+  };
+
   const renderCell = (transaction: TransactionWithAccount, columnKey: string) => {
     switch (columnKey) {
       case 'transaction_date': return formatDate(transaction.transaction_date);
@@ -470,7 +507,7 @@ const ReportIncomeExpensePartner: React.FC = () => {
         <TableActions
           onSearch={setSearchTerm}
           searchPlaceholder="Tìm theo mô tả, hạng mục..."
-          primaryActions={[{ label: 'Xuất file', icon: <ExportIcon />, onClick: () => { }, variant: 'secondary' },]}
+          primaryActions={[{ label: 'Xuất file', icon: <ExportIcon />, onClick: handleExportPartnerDetail, variant: 'secondary' },]}
           filterActions={timeFilterComponent}
           columns={detailColumns}
           visibleColumns={visibleDetailColumns}
@@ -603,12 +640,9 @@ const ReportIncomeExpensePartner: React.FC = () => {
       <div className="bg-white p-6 rounded-lg shadow-sm mt-4">
         <div className="flex justify-end items-center mb-4">
           <div className="flex items-center space-x-2">
-            <button className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-white bg-green-600 border-transparent rounded-md shadow-sm hover:bg-green-700">
+            <button onClick={handleExportSummary} className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-white bg-green-600 border-transparent rounded-md shadow-sm hover:bg-green-700">
               <ExportIcon />
               <span>Xuất file</span>
-            </button>
-            <button className="p-2 bg-white border border-gray-300 rounded-md shadow-sm hover:bg-gray-50">
-              <ColumnOptionsIcon />
             </button>
           </div>
         </div>

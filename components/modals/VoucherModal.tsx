@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import * as XLSX from 'xlsx-js-style';
 import { PlusIcon, DeleteIcon, ExcelIcon } from '../icons/Icons';
 import { Partner, PartnerType, Product, User, SalesOrder, PurchaseOrder, OrderItem, OrderStatus, ReturnReason, ReturnHandlingMethod, ScrappingReason, TransactionType } from '../../types';
 import { userService } from '../../src/services/userService';
@@ -18,6 +17,8 @@ import { useNotification } from '../../contexts/NotificationContext';
 import ConfirmationModal from './ConfirmationModal';
 import { buildDebtNoticePreview } from '../../src/utils/debtNoticeCalculator';
 import { formatDateToYYYYMMDD, getTodayYYYYMMDD } from '../../src/utils/dateUtils';
+import { fetchInChunks } from '../../src/utils/supabasePagination';
+import { isHkdSite } from '../../src/utils/tenant';
 
 const HistoryIcon = ({ className }: { className?: string }) => (
     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className={className || "w-4 h-4"}>
@@ -248,15 +249,23 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
     }, [isPrintPreview, onClose]);
 
     const getPrintData = () => {
-        const partner = partners.find(p => p.id === partnerId);
+        const resolvedPartnerId = partnerId || (relatedOrder as any)?.customer_id || (relatedOrder as any)?.supplier_id;
+        const partner = partners.find(p => p.id === resolvedPartnerId);
+        const fallbackPartnerName = (relatedOrder as any)?.customer_name || (relatedOrder as any)?.supplier_name;
         const assignedUsers = users.filter(u => assignedUserIds.includes(String(u.id)));
         const account = accounts.find(a => a.id === accountId);
 
         // Common data structure
         const baseData = {
-            code: voucherType === 'internal-transfer' ? internalTransferCode : (voucherType === 'scrapping-voucher' ? scrappingCode : ''),
+            code: voucherType === 'internal-transfer'
+                ? internalTransferCode
+                : (voucherType === 'scrapping-voucher'
+                    ? scrappingCode
+                    : (initialData?.code || customOrderCode || '')),
             date: voucherDate,
-            partner: partner ? { name: partner.name, address: partner.address, phone: partner.phone, taxCode: partner.tax_code } : null,
+            partner: partner
+                ? { name: partner.name, address: partner.address, phone: partner.phone, taxCode: partner.tax_code, type: partner.type }
+                : (fallbackPartnerName ? { name: fallbackPartnerName } : null),
             assignedUser: assignedUsers.map(u => u.full_name).join(', '),
             account: account ? account.name : '',
             notes: generalNotes || description || returnNotes,
@@ -272,10 +281,15 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                 type: transactionType,
                 amount: parseFloat(String(amount)) || 0,
                 reason: description,
-                // Category name?
-                // category: ...
             };
         }
+
+        const discountNum = parseFloat(String(discount)) || 0;
+        const feeNum = parseFloat(String(returnFee)) || 0;
+        const paidNum = parseFloat(String(amountPaid)) || 0;
+        const netTotal = voucherType === 'return-voucher'
+            ? Math.max(0, totalAmount - feeNum - discountNum)
+            : Math.max(0, totalAmount - discountNum);
 
         // For item based vouchers
         return {
@@ -290,10 +304,12 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                 notes: item.notes || '',
             })),
             summary: {
-                total: totalAmount,
-                discount: parseFloat(String(discount)) || 0,
-                paid: parseFloat(String(amountPaid)) || 0,
-                remaining: totalAmount - (parseFloat(String(discount)) || 0) - (parseFloat(String(amountPaid)) || 0),
+                subtotal: totalAmount,
+                total: netTotal,
+                discount: discountNum,
+                returnFee: feeNum,
+                paid: paidNum,
+                remaining: Math.max(0, netTotal - paidNum),
             },
             warehouse: facilities.find(f => f.id === fromWarehouse)?.name,
             toWarehouse: facilities.find(f => f.id === toWarehouse)?.name,
@@ -307,22 +323,25 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
     const [salesOrders, setSalesOrders] = useState<SalesOrder[]>([]);
     const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
     const relatedOrder = useMemo(() => {
-        if (initialData && initialData.id === relatedOrderId) {
+        if (initialData && !('return_date' in initialData) && initialData.id === relatedOrderId) {
             return initialData;
         }
-        return salesOrders.find(o => o.id === relatedOrderId);
-    }, [relatedOrderId, salesOrders, initialData]);
+        return salesOrders.find(o => o.id === relatedOrderId) || purchaseOrders.find(o => o.id === relatedOrderId);
+    }, [relatedOrderId, salesOrders, purchaseOrders, initialData]);
 
     const salesOrderOptions = useMemo(() => {
-        const options = salesOrders.map(o => ({ id: o.id, name: `${o.code} - ${o.customer_name}` }));
-        if (initialData && voucherType === 'return-voucher') {
+        const soOpts = salesOrders.map(o => ({ id: o.id, name: `[Bán] ${o.code} - ${o.customer_name}` }));
+        const poOpts = purchaseOrders.map(o => ({ id: o.id, name: `[Nhập] ${o.code} - ${o.supplier_name}` }));
+        const options = [...soOpts, ...poOpts];
+        if (initialData && voucherType === 'return-voucher' && !('return_date' in initialData)) {
             const exists = options.some(opt => opt.id === initialData.id);
-            if (!exists) {
-                options.unshift({ id: initialData.id, name: `${initialData.code} - ${initialData.customer_name}` });
+            if (!exists && initialData.id) {
+                const partnerLabel = initialData.customer_name || initialData.supplier_name || '';
+                options.unshift({ id: initialData.id, name: `${initialData.code} - ${partnerLabel}` });
             }
         }
         return options;
-    }, [salesOrders, initialData, voucherType]);
+    }, [salesOrders, purchaseOrders, initialData, voucherType]);
 
     const availableProductsForReturn = useMemo(() => relatedOrder ? relatedOrder.items.map(item => item.product) : [], [relatedOrder]);
 
@@ -350,7 +369,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                 'purchase-order': ['Partners', 'Products', 'Users', 'Accounts', 'Facilities'],
                 'internal-transfer': ['Products', 'Users', 'Facilities'],
                 'scrapping-voucher': ['Products', 'Users', 'Facilities'],
-                'return-voucher': ['Partners', 'Products', 'Users', 'Accounts', 'Facilities', 'SalesOrders'],
+                'return-voucher': ['Partners', 'Products', 'Users', 'Accounts', 'Facilities', 'SalesOrders', 'PurchaseOrders'],
                 'debt-notice': ['Partners', 'Accounts', 'Facilities', 'SalesOrders', 'PurchaseOrders'],
             };
             const needed = new Set(neededByType[voucherType] || [
@@ -516,6 +535,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                 setVoucherDate(formatDateToYYYYMMDD(initialData.order_date) || getTodayYYYYMMDD());
                 setAssignedUserIds(initialData.assigned_user_ids || []);
                 setAmountPaid(initialData.amount_paid || 0);
+                setDiscount(initialData.discount || '');
                 setLocalFacilityId(initialData.facility_id || '');
                 setGeneralNotes(initialData.notes || '');
                 setAccountId(initialData.account_id || ''); // NEW: Load account selection
@@ -557,9 +577,9 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                         setItems([{ id: 1, product: null, quantity: '', price: '', notes: '' }]);
                     }
                 } else {
-                    // Creating a new ReturnVoucher prefilled from a SalesOrder
+                    // Creating a new ReturnVoucher prefilled from a SalesOrder or PurchaseOrder
                     setRelatedOrderId(initialData.id);
-                    setPartnerId(initialData.customer_id || '');
+                    setPartnerId(initialData.customer_id || initialData.supplier_id || '');
                     setVoucherDate(getTodayYYYYMMDD());
                     setAssignedUserIds(currentUser?.id ? [String(currentUser.id)] : []);
                     setReturnFee('');
@@ -589,6 +609,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                 setAssignedUserIds(currentUser?.id ? [String(currentUser.id)] : []);
                 setAccountId('');
                 setAmountPaid('');
+                setDiscount('');
                 setGeneralNotes('');
             }
 
@@ -684,7 +705,8 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
     };
 
     const handleProductSelect = (id: number, productId: string) => {
-        const selectedProduct = products.find(p => p.id === productId) || null;
+        const sourceList = voucherType === 'internal-transfer' ? transferProducts : products;
+        const selectedProduct = sourceList.find(p => p.id === productId) || products.find(p => p.id === productId) || null;
         handleItemChange(id, 'product', selectedProduct);
     };
 
@@ -731,42 +753,16 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
         setRecentPricesTargetItemId(null); // Close the popover
     };
 
-    const handleExport = () => {
-        const partner = partners.find(p => p.id === partnerId);
-        const assignedUsers = users.filter(u => assignedUserIds.includes(String(u.id)));
-        const account = accounts.find(a => a.id === accountId);
-        const dataToExport = {
-            voucherType: getVoucherTitle(voucherType),
-            date: voucherDate,
-            partner: partner ? { name: partner.name, address: partner.address } : null,
-            assignedUser: assignedUsers.map(u => u.full_name).join(', '),
-            account: account ? account.name : null,
-            items: items.map(item => ({
-                sku: item.product?.sku,
-                name: item.product?.name,
-                unit: item.product?.unit,
-                quantity: parseFloat(String(item.quantity)) || 0,
-                price: parseFloat(String(item.price)) || 0,
-                total: Math.round((parseFloat(String(item.quantity)) || 0) * (parseFloat(String(item.price)) || 0)),
-                notes: item.notes
-            })),
-            summary: {
-                total: totalAmount,
-                discount: parseFloat(String(discount)) || 0,
-                paid: parseFloat(String(amountPaid)) || 0,
-                remaining: totalAmount - (parseFloat(String(discount)) || 0) - (parseFloat(String(amountPaid)) || 0),
-            }
-        };
-        console.log("Data for Excel Export:", JSON.stringify(dataToExport, null, 2));
-        showNotification('Dữ liệu đã được chuẩn bị và in ra console. (Kiểm tra bằng cách nhấn F12)', 'info');
+    const handleExport = async () => {
+        await handleConfirm(false, OrderStatus.COMPLETED, true);
     };
 
     const handleSaveDraft = () => {
         handleConfirm(false, OrderStatus.PENDING);
     };
 
-    const handleConfirm = async (shouldPrint = false, status: OrderStatus | string = OrderStatus.COMPLETED) => {
-        const proceed = () => executeConfirm(shouldPrint, status);
+    const handleConfirm = async (shouldPrint = false, status: OrderStatus | string = OrderStatus.COMPLETED, shouldExportExcel = false) => {
+        const proceed = () => executeConfirm(shouldPrint, status, shouldExportExcel);
         const todayStr = getTodayYYYYMMDD();
         if (voucherDate > todayStr) {
             setFutureDateWarning({
@@ -782,16 +778,30 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
         await proceed();
     };
 
-    const executeConfirm = async (shouldPrint = false, status: OrderStatus | string = OrderStatus.COMPLETED) => {
+    const executeConfirm = async (shouldPrint = false, status: OrderStatus | string = OrderStatus.COMPLETED, shouldExportExcel = false) => {
         if (isSavingRef.current) return;
-        const module = voucherType === 'delivery-note'
-            ? 'sales_orders'
-            : (voucherType === 'purchase-order'
-                ? 'purchase_orders'
-                : (voucherType === 'return-voucher' ? 'sales_orders' : 'inventory'));
+        if (voucherType === 'debt-notice') {
+            if (!can('debt', 'view')) {
+                showNotification("Bạn không có quyền xem thông báo công nợ.", "error");
+                return;
+            }
+            if (shouldPrint) {
+                setIsPrintPreview(true);
+            } else {
+                onClose();
+            }
+            return;
+        }
         const isEditAction = voucherType === 'return-voucher' ? isEditingReturnVoucher : !!initialData?.id;
         const requiredAction = isEditAction ? 'edit' : 'create';
-        if (!can(module, requiredAction)) {
+        const hasVoucherPermission = voucherType === 'delivery-note'
+            ? can('sales_orders', requiredAction)
+            : voucherType === 'purchase-order'
+                ? can('purchase_orders', requiredAction)
+                : voucherType === 'return-voucher'
+                    ? (can('sales_orders', requiredAction) || can('purchase_orders', requiredAction))
+                    : can('inventory', requiredAction);
+        if (!hasVoucherPermission) {
             showNotification(requiredAction === 'edit' ? "Bạn không có quyền sửa loại phiếu này." : "Bạn không có quyền tạo loại phiếu này.", "error");
             return;
         }
@@ -909,10 +919,46 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     }
                 }
 
+                if (shouldExportExcel) {
+                    const { excelUtils } = await import('../../src/utils/excelUtils');
+                    const selectedPartner = partners.find(p => p.id === partnerId);
+                    const assignedNames = users.filter(u => assignedUserIds.includes(String(u.id))).map(u => u.full_name);
+                    const discountNum = Number(discount) || 0;
+                    const netTotal = Math.max(0, totalAmount - discountNum);
+                    const orderForExcel: any = {
+                        code: resolvedCode,
+                        order_date: voucherDate,
+                        facility_name: facilities.find(f => f.id === (payload.facilityId as string))?.name || '',
+                        customer_name: selectedPartner?.name || '',
+                        customer_phone: selectedPartner?.phone || '',
+                        customer_address: selectedPartner?.address || '',
+                        supplier_name: selectedPartner?.name || '',
+                        supplier_phone: selectedPartner?.phone || '',
+                        supplier_address: selectedPartner?.address || '',
+                        assigned_user_names: assignedNames,
+                        total_amount: netTotal,
+                        discount: discountNum,
+                        amount_paid: amountPaidNum,
+                        notes: generalNotes,
+                        items: validItems.map(item => ({
+                            product: item.product,
+                            quantity: Number(item.quantity) || 0,
+                            price: Number(item.price) || 0,
+                            notes: item.notes || ''
+                        })),
+                    };
+                    await excelUtils.exportOrdersKiotVietStyle([orderForExcel], orderForExcel.code, isSales);
+                }
+
                 if (shouldPrint) {
                     setIsPrintPreview(true);
                 } else {
-                    showNotification(initialData ? "Cập nhật đơn thành công!" : "Tạo đơn thành công!", "success");
+                    showNotification(
+                        shouldExportExcel
+                            ? (initialData ? "Đã lưu đơn và xuất Excel!" : "Đã tạo đơn và xuất Excel!")
+                            : (initialData ? "Cập nhật đơn thành công!" : "Tạo đơn thành công!"),
+                        "success"
+                    );
                     onClose();
                 }
             } else if (voucherType === 'internal-transfer') {
@@ -923,30 +969,32 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     return;
                 }
 
-                // Stock Validation for Internal Transfer
-                if (status !== OrderStatus.PENDING) {
-                    const isEditingActiveTransfer = !!(initialData && initialData.id && (initialData.status === 'PENDING' || initialData.status === 'COMPLETED'));
-                    const oldQtyMap = new Map<string, number>();
-                    if (isEditingActiveTransfer && Array.isArray(initialData.items)) {
-                        for (const oldItem of initialData.items) {
-                            const pid = oldItem.product_id || oldItem.productId || oldItem.product?.id;
-                            if (pid) {
-                                oldQtyMap.set(pid, (oldQtyMap.get(pid) ?? 0) + (Number(oldItem.quantity) || 0));
-                            }
-                        }
-                    }
+                // Always validate live stock at source warehouse (createInternalTransfer deducts from fromWarehouse immediately)
+                const productIdsToCheck = validItems.map(i => i.product?.id).filter(Boolean) as string[];
+                const liveStock = await productService.getLiveStock(productIdsToCheck, fromWarehouse);
+                const availableMap = new Map<string, number>();
+                for (const ls of liveStock) availableMap.set(ls.id, Number(ls.quantity) || 0);
 
-                    for (const item of validItems) {
-                        if (item.product) {
-                            const oldQty = oldQtyMap.get(item.product.id) ?? 0;
-                            const availableQty = item.product.quantity + oldQty;
-                            if (Number(item.quantity) > availableQty) {
-                                showNotification(`Sản phẩm "${item.product.name}" không đủ tồn kho tại kho xuất (Hiện có: ${availableQty}, Yêu cầu: ${item.quantity})`, "warning");
-                                return;
-                            }
+                const isEditingActiveTransfer = !!(initialData && initialData.id && (initialData.status === 'PENDING' || initialData.status === 'COMPLETED'));
+                if (isEditingActiveTransfer && Array.isArray(initialData.items)) {
+                    for (const oldItem of initialData.items) {
+                        const pid = oldItem.product_id || oldItem.productId || oldItem.product?.id;
+                        if (pid) {
+                            availableMap.set(pid, (availableMap.get(pid) ?? 0) + (Number(oldItem.quantity) || 0));
                         }
                     }
                 }
+
+                for (const item of validItems) {
+                    if (item.product) {
+                        const availableQty = availableMap.get(item.product.id) ?? 0;
+                        if (Number(item.quantity) > availableQty) {
+                            showNotification(`Sản phẩm "${item.product.name}" không đủ tồn kho tại kho xuất (Hiện có: ${availableQty}, Yêu cầu: ${item.quantity})`, "warning");
+                            return;
+                        }
+                    }
+                }
+
                 await orderService.createInternalTransfer({
                     code: internalTransferCode,
                     transferDate: voucherDate,
@@ -961,10 +1009,11 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     notes: generalNotes,
                     status: status
                 });
-                showNotification(status === OrderStatus.PENDING ? "Lưu tạm phiếu chuyển kho thành công!" : "Tạo phiếu chuyển kho thành công!", "success");
+                showNotification(status === OrderStatus.PENDING ? "Đã tạo phiếu chuyển kho (Chờ kho nhận xác nhận)!" : "Tạo phiếu chuyển kho thành công!", "success");
                 onClose();
             } else if (voucherType === 'scrapping-voucher') {
-                if (!localFacilityId && !selectedFacilityId) {
+                const targetFacilityId = localFacilityId || selectedFacilityId || '';
+                if (!targetFacilityId) {
                     showNotification("Vui lòng chọn cơ sở.", "warning");
                     return;
                 }
@@ -973,10 +1022,24 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     showNotification("Vui lòng chọn ít nhất 1 sản phẩm với số lượng lớn hơn 0.", "warning");
                     return;
                 }
+                if (status !== OrderStatus.PENDING) {
+                    const productIdsToCheck = validItems.map(i => i.product?.id).filter(Boolean) as string[];
+                    const liveStock = await productService.getLiveStock(productIdsToCheck, targetFacilityId);
+                    const availableMap = new Map<string, number>();
+                    for (const ls of liveStock) availableMap.set(ls.id, Number(ls.quantity) || 0);
+                    for (const item of validItems) {
+                        if (!item.product) continue;
+                        const availableQty = availableMap.get(item.product.id) ?? 0;
+                        if (Number(item.quantity) > availableQty) {
+                            showNotification(`Sản phẩm "${item.product.name}" không đủ tồn kho tại cơ sở để hủy (Hiện có: ${availableQty}, Yêu cầu: ${item.quantity})`, "warning");
+                            return;
+                        }
+                    }
+                }
                 await orderService.createScrappingVoucher({
                     code: scrappingCode,
                     scrappingDate: voucherDate,
-                    facilityId: localFacilityId || selectedFacilityId || '',
+                    facilityId: targetFacilityId,
                     assignedUserIds: assignedUserIds,
                     reason: scrappingReason,
                     items: validItems.map(item => ({
@@ -999,6 +1062,65 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     showNotification("Vui lòng chọn tài khoản thanh toán hoàn tiền.", "warning");
                     return;
                 }
+
+                // Validate return quantity against original order items minus prior completed returns
+                if (relatedOrder && Array.isArray(relatedOrder.items) && relatedOrder.items.length > 0) {
+                    const orderedQtyByProduct = new Map<string, number>();
+                    for (const oi of relatedOrder.items) {
+                        const pid = (oi as any).product_id || (oi as any).productId || oi.product?.id;
+                        if (pid) {
+                            orderedQtyByProduct.set(pid, (orderedQtyByProduct.get(pid) || 0) + (Number(oi.quantity) || 0));
+                        }
+                    }
+
+                    const { data: priorReturns } = await supabase
+                        .from('vgvina_return_vouchers')
+                        .select('id, status, items:vgvina_return_voucher_items(product_id, quantity)')
+                        .eq('related_order_id', relatedOrderId)
+                        .in('status', ['COMPLETED', 'APPROVED']);
+
+                    const alreadyReturnedByProduct = new Map<string, number>();
+                    for (const rv of priorReturns || []) {
+                        if (isEditingReturnVoucher && initialData?.id && String(rv.id) === String(initialData.id)) {
+                            continue;
+                        }
+                        for (const rvi of (rv as any).items || []) {
+                            if (rvi.product_id) {
+                                alreadyReturnedByProduct.set(
+                                    rvi.product_id,
+                                    (alreadyReturnedByProduct.get(rvi.product_id) || 0) + (Number(rvi.quantity) || 0)
+                                );
+                            }
+                        }
+                    }
+
+                    const requestedByProduct = new Map<string, { name: string; qty: number }>();
+                    for (const item of validItems) {
+                        if (!item.product) continue;
+                        const prev = requestedByProduct.get(item.product.id);
+                        requestedByProduct.set(item.product.id, {
+                            name: item.product.name,
+                            qty: (prev?.qty || 0) + (Number(item.quantity) || 0),
+                        });
+                    }
+
+                    for (const [pid, req] of requestedByProduct.entries()) {
+                        const orderedQty = orderedQtyByProduct.get(pid);
+                        if (orderedQty !== undefined) {
+                            const prevReturned = alreadyReturnedByProduct.get(pid) || 0;
+                            const maxReturnable = Math.max(0, Math.round((orderedQty - prevReturned) * 10000) / 10000);
+                            if (req.qty > maxReturnable + 0.0001) {
+                                showNotification(
+                                    `Sản phẩm "${req.name}" vượt quá số lượng có thể trả (Đơn gốc: ${orderedQty}, Đã trả: ${prevReturned}, Yêu cầu trả: ${req.qty}).`,
+                                    "warning"
+                                );
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                const resolvedReturnPartnerId = partnerId || (relatedOrder as any)?.customer_id || (relatedOrder as any)?.supplier_id || undefined;
                 const returnPayload = {
                     code: isEditingReturnVoucher && initialData?.code ? initialData.code : `RET-${Date.now()}`,
                     returnDate: voucherDate,
@@ -1014,11 +1136,11 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     })),
                     returnFee: Number(returnFee) || 0,
                     discount: Number(discount) || 0,
-                    refundAccountId: refundAccountId || undefined,
+                    refundAccountId: handlingMethod !== ReturnHandlingMethod.DEBT_DEDUCTION ? (refundAccountId || undefined) : undefined,
                     notes: returnNotes,
                     status: status,
                     facilityId: relatedOrder?.facility_id || localFacilityId || selectedFacilityId || undefined,
-                    partnerId: partnerId || undefined
+                    partnerId: resolvedReturnPartnerId
                 };
                 if (isEditingReturnVoucher && initialData?.id) {
                     await orderService.updateReturnVoucher(initialData.id, returnPayload);
@@ -1027,7 +1149,11 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     await orderService.createReturnVoucher(returnPayload);
                     showNotification(status === OrderStatus.PENDING ? "Lưu tạm phiếu hàng trả thành công!" : "Tạo phiếu hàng trả thành công!", "success");
                 }
-                onClose();
+                if (shouldPrint) {
+                    setIsPrintPreview(true);
+                } else {
+                    onClose();
+                }
             } else {
                 if (voucherType === 'debt-notice') {
                     if (shouldPrint) {
@@ -1210,9 +1336,6 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                 <div className="border-t p-3 sm:p-4 flex flex-wrap justify-end items-center bg-gray-50 rounded-b-lg gap-2">
                     <button type="button" onClick={handleRequestClose} disabled={isSaving} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap disabled:opacity-50">
                         Hủy
-                    </button>
-                    <button type="button" onClick={handleSaveDraft} disabled={isSaving} className="px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 whitespace-nowrap disabled:opacity-50">
-                        Lưu tạm
                     </button>
                     <button type="button" onClick={() => handleConfirmIncomeExpense(true)} disabled={isSaving} className="px-4 py-2 text-sm font-medium bg-[#0066cc] text-white rounded-md hover:bg-[#0052a3] whitespace-nowrap disabled:opacity-50">
                         {isSaving ? 'Đang lưu...' : 'Xác nhận & In'}
@@ -1538,25 +1661,27 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
 
             let returnVouchers: any[] = [];
             if (partnerOrderIds.length > 0) {
-                const { data: rvData, error: returnError } = await supabase
-                    .from('vgvina_return_vouchers')
-                    .select(`
-                        id, code, return_date, return_fee, discount, status, notes, handling_method, related_order_id,
-                        items:vgvina_return_voucher_items (
-                            id,
-                            quantity,
-                            price,
-                            notes,
-                            product:product_id ( id, name, sku, unit )
-                        )
-                    `)
-                    .in('status', ['COMPLETED', 'APPROVED'])
-                    .in('related_order_id', partnerOrderIds);
-
-                if (returnError) {
+                try {
+                    returnVouchers = await fetchInChunks<any>(partnerOrderIds, async (chunkIds) => {
+                        const { data: rows, error } = await supabase
+                            .from('vgvina_return_vouchers')
+                            .select(`
+                                id, code, return_date, return_fee, discount, status, notes, handling_method, related_order_id,
+                                items:vgvina_return_voucher_items (
+                                    id,
+                                    quantity,
+                                    price,
+                                    notes,
+                                    product:product_id ( id, name, sku, unit )
+                                )
+                            `)
+                            .in('status', ['COMPLETED', 'APPROVED'])
+                            .in('related_order_id', chunkIds);
+                        if (error) throw error;
+                        return rows || [];
+                    });
+                } catch (returnError) {
                     console.error("Lỗi khi tải phiếu trả hàng:", returnError);
-                } else {
-                    returnVouchers = rvData || [];
                 }
             }
 
@@ -1573,8 +1698,9 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
             setPreviewData(preview);
         };
 
-        const handleDebtNoticeExport = () => {
+        const handleDebtNoticeExport = async () => {
             if (!previewData) return;
+            const XLSX = await import('xlsx-js-style');
             const wb = XLSX.utils.book_new();
             const dateStr = `Từ ngày ${new Date(previewData.dateRange.from).toLocaleDateString('vi-VN')} đến ngày ${new Date(previewData.dateRange.to).toLocaleDateString('vi-VN')}`;
 
@@ -1680,8 +1806,9 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                     }
                 }
             }
+            const filePrefix = isHkdSite() ? 'TuoiNgoc_' : '';
             XLSX.utils.book_append_sheet(wb, ws, 'CongNoChiTiet');
-            XLSX.writeFile(wb, `CongNo_${previewData.partner.name}_${new Date().getTime()}.xlsx`);
+            XLSX.writeFile(wb, `${filePrefix}CongNo_${previewData.partner.name}_${new Date().getTime()}.xlsx`);
             showNotification('Xuất Excel thành công!', 'success');
         };
 
@@ -1874,8 +2001,8 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                                 />
                             </div>
                             <div className="space-y-1">
-                                <label className="font-medium text-gray-700">Khách hàng</label>
-                                <input type="text" value={relatedOrder?.customer_name || ''} readOnly className="w-full p-2 border border-gray-300 rounded-md bg-gray-100" />
+                                <label className="font-medium text-gray-700">{(relatedOrder as any)?.supplier_name ? 'Nhà cung cấp' : 'Khách hàng / Đối tác'}</label>
+                                <input type="text" value={(relatedOrder as any)?.customer_name || (relatedOrder as any)?.supplier_name || ''} readOnly className="w-full p-2 border border-gray-300 rounded-md bg-gray-100" />
                             </div>
                             <div className="space-y-1">
                                 <label className="font-medium text-gray-700">Ngày trả hàng <span className="text-red-500">*</span></label>
@@ -1981,7 +2108,13 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                                 <SearchableSelect
                                     options={Object.values(ReturnHandlingMethod).map(m => ({ id: m, name: m }))}
                                     value={handlingMethod}
-                                    onChange={setHandlingMethod}
+                                    onChange={(val) => {
+                                        const nextMethod = val as ReturnHandlingMethod;
+                                        setHandlingMethod(nextMethod);
+                                        if (nextMethod === ReturnHandlingMethod.DEBT_DEDUCTION) {
+                                            setRefundAccountId('');
+                                        }
+                                    }}
                                     placeholder="Chọn phương thức"
                                 />
                             </div>
@@ -2002,7 +2135,7 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                                 <div className="flex justify-end items-center gap-4"><span className="text-gray-600">Tổng tiền hàng trả:</span><span className="font-semibold w-36">{totalAmount.toLocaleString('vi-VN')} ₫</span></div>
                                 <div className="flex justify-end items-center gap-4"><span className="text-gray-600">Phí trả hàng:</span><input type="number" value={returnFee} onChange={(e) => setReturnFee(e.target.value)} className="w-36 p-1.5 border border-gray-300 rounded-md text-sm text-right" /></div>
                                 <div className="flex justify-end items-center gap-4"><span className="text-gray-600">Giảm giá:</span><input type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} className="w-36 p-1.5 border border-gray-300 rounded-md text-sm text-right" /></div>
-                                <div className="flex justify-end items-center gap-4 text-base"><span className="font-semibold text-gray-800">Cần trả khách:</span><span className="font-bold text-red-600 w-36">{returnVoucherNetTotal.toLocaleString('vi-VN')} ₫</span></div>
+                                <div className="flex justify-end items-center gap-4 text-base"><span className="font-semibold text-gray-800">{(relatedOrder as any)?.supplier_name ? 'Cần thu NCC:' : 'Cần trả khách:'}</span><span className="font-bold text-red-600 w-36">{returnVoucherNetTotal.toLocaleString('vi-VN')} ₫</span></div>
                             </div>
                         </div>
                     </fieldset>
@@ -2204,10 +2337,17 @@ const VoucherModal: React.FC<VoucherModalProps> = ({ isOpen, onClose, voucherTyp
                                     <td className="p-1 text-center">{index + 1}</td>
                                     <td className="p-1">
                                         <SearchableSelect
-                                            options={products.map(p => ({
-                                                id: p.id,
-                                                name: `${p.sku || ''} - ${p.name} (SL: ${p.quantity})`
-                                            }))}
+                                            options={(() => {
+                                                const targetFacilityId = localFacilityId || selectedFacilityId;
+                                                return products.map(p => {
+                                                    const inv = (p as any).inventoryByFacility?.find((i: any) => i.facility_id === targetFacilityId);
+                                                    const qty = targetFacilityId ? (inv?.quantity ?? 0) : p.quantity;
+                                                    return {
+                                                        id: p.id,
+                                                        name: `${p.sku || ''} - ${p.name} (SL: ${qty})`
+                                                    };
+                                                });
+                                            })()}
                                             value={item.product?.id || ''}
                                             onChange={(val) => handleProductSelect(item.id, val)}
                                             placeholder="Chọn sản phẩm"
